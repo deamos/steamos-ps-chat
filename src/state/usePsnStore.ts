@@ -8,6 +8,7 @@ import {
   clampAudioMix,
   clampParticipantVolume,
   createInitialState,
+  normalizeAppState,
 } from "./psnReducer";
 
 export function usePsnStore() {
@@ -18,7 +19,7 @@ export function usePsnStore() {
     try {
       const next = await api.getState();
       if (next && typeof next.authenticated === "boolean") {
-        setState(next);
+        setState(normalizeAppState(next));
       }
     } finally {
       setLoading(false);

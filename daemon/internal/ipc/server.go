@@ -185,20 +185,23 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Voice != nil {
 		st.Voice = s.deps.Voice.State()
 	}
+	if st.Voice.Participants == nil {
+		st.Voice.Participants = []voice.ParticipantState{}
+	}
 	if st.Authenticated && s.deps.Social != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		if friends, err := s.deps.Social.ListOnlineFriends(ctx); err == nil {
+		if friends, err := s.deps.Social.ListOnlineFriends(ctx); err == nil && friends != nil {
 			st.Friends = friends
 		}
-		if parties, err := s.deps.Social.ListOpenParties(ctx); err == nil {
+		if parties, err := s.deps.Social.ListOpenParties(ctx); err == nil && parties != nil {
 			st.OpenParties = parties
 		}
-		if invites, err := s.deps.Social.ListPendingInvites(ctx); err == nil {
+		if invites, err := s.deps.Social.ListPendingInvites(ctx); err == nil && invites != nil {
 			st.PendingInvites = invites
 		}
 		if s.deps.Chat != nil {
-			if threads, err := s.deps.Chat.ListThreads(ctx); err == nil {
+			if threads, err := s.deps.Chat.ListThreads(ctx); err == nil && threads != nil {
 				st.Threads = threads
 			}
 		}

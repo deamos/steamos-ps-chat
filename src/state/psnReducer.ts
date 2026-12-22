@@ -19,6 +19,37 @@ export function createInitialState(): AppState {
   };
 }
 
+export function normalizeAppState(raw: Partial<AppState> | null | undefined): AppState {
+  const base = createInitialState();
+  if (!raw || typeof raw !== "object") return base;
+  const rawVoice = raw.voice && typeof raw.voice === "object" ? raw.voice : base.voice;
+  return {
+    authenticated: Boolean(raw.authenticated),
+    settingsFilePath: raw.settingsFilePath,
+    onlineStatus: raw.onlineStatus ?? base.onlineStatus,
+    presenceWriteDegraded: Boolean(raw.presenceWriteDegraded),
+    friends: Array.isArray(raw.friends) ? raw.friends : [],
+    openParties: Array.isArray(raw.openParties)
+      ? raw.openParties.map((p) => ({
+          ...p,
+          members: Array.isArray(p?.members) ? p.members : [],
+        }))
+      : [],
+    pendingInvites: Array.isArray(raw.pendingInvites) ? raw.pendingInvites : [],
+    threads: Array.isArray(raw.threads)
+      ? raw.threads.map((t) => ({
+          ...t,
+          members: Array.isArray(t?.members) ? t.members : [],
+        }))
+      : [],
+    voice: {
+      ...base.voice,
+      ...rawVoice,
+      participants: Array.isArray(rawVoice.participants) ? rawVoice.participants : [],
+    },
+  };
+}
+
 export function clampParticipantVolume(pct: number): number {
   if (!Number.isFinite(pct)) return 100;
   return Math.max(0, Math.min(200, Math.round(pct)));

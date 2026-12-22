@@ -123,7 +123,7 @@ func (s *SocialClient) ListOnlineFriends(ctx context.Context) ([]Friend, error) 
 	}
 
 	// Batch-fetch profiles and presences in chunks of 50 (Sony's live schema).
-	var online []Friend
+	online := make([]Friend, 0)
 	for start := 0; start < len(idResp.Friends); start += 50 {
 		end := start + 50
 		if end > len(idResp.Friends) {
@@ -229,7 +229,7 @@ func friendRank(f Friend) int {
 
 func (s *SocialClient) ListOpenParties(ctx context.Context) ([]PartySummary, error) {
 	seen := make(map[string]struct{})
-	var open []PartySummary
+	open := make([]PartySummary, 0)
 
 	addRaw := func(raw []PartySummary) {
 		for _, p := range raw {
@@ -246,6 +246,9 @@ func (s *SocialClient) ListOpenParties(ctx context.Context) ([]PartySummary, err
 			}
 			if p.MaxMembers == 0 {
 				p.MaxMembers = 16
+			}
+			if p.Members == nil {
+				p.Members = []PartyMember{}
 			}
 			p.Joinable = true
 			open = append(open, p)
@@ -288,6 +291,9 @@ func (s *SocialClient) ListPendingInvites(ctx context.Context) ([]PartyInvite, e
 	}
 	if len(resp.PartySessionsInvitations) > 0 {
 		return resp.PartySessionsInvitations, nil
+	}
+	if resp.Invitations == nil {
+		return []PartyInvite{}, nil
 	}
 	return resp.Invitations, nil
 }

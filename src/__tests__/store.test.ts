@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { applyPsnEvent, applyStatusUpdateResult, createInitialState } from "../state/psnReducer";
+import {
+  applyPsnEvent,
+  applyStatusUpdateResult,
+  createInitialState,
+  normalizeAppState,
+} from "../state/psnReducer";
 
 describe("PSN store reducer", () => {
   it("optimisticOnlineStatusRollbackOnDegradedError", () => {
@@ -60,5 +65,22 @@ describe("PSN store reducer", () => {
     expect(afterSignOut.friends).toHaveLength(0);
     expect(afterSignOut.threads).toHaveLength(0);
     expect(afterSignOut.voice.connected).toBe(false);
+  });
+
+  it("normalizesNullSlicesFromGoBackend", () => {
+    const normalized = normalizeAppState({
+      authenticated: true,
+      friends: null as unknown as [],
+      openParties: null as unknown as [],
+      pendingInvites: null as unknown as [],
+      threads: null as unknown as [],
+      voice: null as unknown as never,
+    });
+    expect(normalized.authenticated).toBe(true);
+    expect(normalized.friends).toEqual([]);
+    expect(normalized.openParties).toEqual([]);
+    expect(normalized.pendingInvites).toEqual([]);
+    expect(normalized.threads).toEqual([]);
+    expect(normalized.voice.participants).toEqual([]);
   });
 });

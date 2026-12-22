@@ -108,10 +108,42 @@ const Content: React.FC = () => {
   );
 };
 
+class PluginErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: string | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(err: Error) {
+    return { error: err?.message || String(err) };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <PanelSection title="PS5 Chat Error">
+          <div style={{ fontSize: "12px", color: "#ff6b6b", padding: "8px", wordBreak: "break-word" }}>
+            {this.state.error}
+          </div>
+          <ButtonItem layout="below" onClick={() => this.setState({ error: null })}>
+            Retry
+          </ButtonItem>
+        </PanelSection>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default definePlugin(() => ({
   name: "PS5 Chat",
   titleView: <div>PS5 Chat</div>,
-  content: <Content />,
+  content: (
+    <PluginErrorBoundary>
+      <Content />
+    </PluginErrorBoundary>
+  ),
   icon: <span>PS5</span>,
   onDismantle() {},
 }));
