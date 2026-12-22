@@ -2,8 +2,39 @@ package voice
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
+
+var (
+	reSwappedConn = regexp.MustCompile(`(?m)^c=IN (\S+) (IP4|IP6)(\r?)$`)
+	reOldSCTPM    = regexp.MustCompile(`(?m)^(m=application \d+) DTLS/SCTP \d+(\r?)$`)
+	reOldSCTPMap  = regexp.MustCompile(`(?m)^a=sctpmap:(\d+) webrtc-datachannel(?: \d+)?(\r?)$`)
+	reGroupLS     = regexp.MustCompile(`(?m)^a=group:LS[^\r\n]*\r?\n`)
+	reIce2        = regexp.MustCompile(`(?m)^a=ice-options:ice2 `)
+	reEndCand     = regexp.MustCompile(`(?m)^a=end-of-candidates\r?\n`)
+	reMsidStar    = regexp.MustCompile(`(?m)^a=msid-semantic:WMS \*`)
+)
+
+// RepairSonyOfferSDP fixes Sony rtcBridge's non-RFC SDP quirks before pion/sdp unmarshaling:
+// - swapped `c=IN <ip> IP4` -> `c=IN IP4 <ip>`
+// - legacy `m=application <port> DTLS/SCTP <n>` -> `UDP/DTLS/SCTP webrtc-datachannel`
+// - legacy `a=sctpmap:<port> webrtc-datachannel ...` -> `a=sctp-port:<port>`
+func RepairSonyOfferSDP(rawSDP string) string {
+	s := reSwappedConn.ReplaceAllString(rawSDP, "c=IN $2 $1$3")
+	s = reOldSCTPM.ReplaceAllString(s, "$1 UDP/DTLS/SCTP webrtc-datachannel$2")
+	s = reOldSCTPMap.ReplaceAllString(s, "a=sctp-port:$1$2")
+	return s
+}
+
+// MungeSonyAnswerSDP strips SDP lines Sony's rtcBridge rejects in Answer SDPs.
+func MungeSonyAnswerSDP(rawSDP string) string {
+	s := reGroupLS.ReplaceAllString(rawSDP, "")
+	s = reIce2.ReplaceAllString(s, "a=ice-options:")
+	s = reEndCand.ReplaceAllString(s, "")
+	s = reMsidStar.ReplaceAllString(s, "a=msid-semantic: WMS")
+	return s
+}
 
 type SonySDPConfig struct {
 	PreferActiveDTLS  bool

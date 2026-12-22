@@ -37,3 +37,27 @@ func TestSonySDPAdapterAppliesOpusAndRoleOverrides(t *testing.T) {
 		t.Fatalf("expected Opus maxaveragebitrate override:\n%s", adapted)
 	}
 }
+
+func TestRepairSonyOfferSDPFixesSwappedConnectionAndSCTP(t *testing.T) {
+	sonyOffer := strings.Join([]string{
+		"v=0",
+		"o=- 1 2 IN IP4 172.30.22.169",
+		"s=-",
+		"c=IN 172.30.22.169 IP4",
+		"t=0 0",
+		"m=application 9 DTLS/SCTP 5000",
+		"a=sctpmap:5000 webrtc-datachannel 1024",
+		"",
+	}, "\r\n")
+
+	repaired := voice.RepairSonyOfferSDP(sonyOffer)
+	if !strings.Contains(repaired, "c=IN IP4 172.30.22.169") {
+		t.Fatalf("expected fixed c=IN IP4 line:\n%s", repaired)
+	}
+	if !strings.Contains(repaired, "m=application 9 UDP/DTLS/SCTP webrtc-datachannel") {
+		t.Fatalf("expected fixed m=application line:\n%s", repaired)
+	}
+	if !strings.Contains(repaired, "a=sctp-port:5000") {
+		t.Fatalf("expected fixed a=sctp-port line:\n%s", repaired)
+	}
+}

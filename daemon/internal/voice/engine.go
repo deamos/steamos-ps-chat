@@ -92,9 +92,10 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			e.mu.Unlock()
 			return fmt.Errorf("voice: fetch sony offer: %w", err)
 		}
+		repairedOffer := RepairSonyOfferSDP(offerSDP)
 		if err := pc.SetRemoteDescription(webrtc.SessionDescription{
 			Type: webrtc.SDPTypeOffer,
-			SDP:  offerSDP,
+			SDP:  repairedOffer,
 		}); err != nil {
 			_ = pc.Close()
 			e.state.LastError = err.Error()
@@ -114,10 +115,10 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			e.mu.Unlock()
 			return fmt.Errorf("voice: set local answer: %w", err)
 		}
-		adaptedAnswer := AdaptSonySDP(answer.SDP, SonySDPConfig{
+		adaptedAnswer := MungeSonyAnswerSDP(AdaptSonySDP(answer.SDP, SonySDPConfig{
 			PreferActiveDTLS:  true,
 			MaxAverageBitrate: 40000,
-		})
+		}))
 		if err := answerer.SubmitAnswer(ctx, partyID, adaptedAnswer); err != nil {
 			_ = pc.Close()
 			e.state.LastError = err.Error()
