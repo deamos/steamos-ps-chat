@@ -29,16 +29,39 @@ func main() {
 		os.Exit(2)
 	}
 
-	v, err := vault.New(*settingsDir)
+	v, recovered, err := vault.NewOrRecover(*settingsDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "vault init failed: %v\n", err)
 		os.Exit(1)
+	}
+	if recovered {
+		fmt.Fprintln(os.Stderr, "corrupted vault reset cleanly; starting signed out")
 	}
 
 	httpClient := psn.NewHTTPClient(nil)
 	am := psn.NewAuthManager(v, httpClient, psn.DefaultAuthBaseURL)
 	sc := psn.NewSocialClient(am, httpClient, psn.DefaultAPIBaseURL)
 	cc := psn.NewChatClient(am, httpClient, psn.DefaultAPIBaseURL)
+	es := psn.NewEventStream(psn.EventStreamConfig{
+		PollInterval: 15 * time.Second,
+		PollFunc: func(ctx context.Context) ([]psn.PushEvent, error) {
+			if !am.IsAuthenticated() {
+				return nil, nil
+			}
+			var events []psn.PushEvent
+			if invites, err := sc.ListPendingInvites(ctx); err == nil {
+				for _, inv := range invites {
+					events = append(events, psn.PushEvent{
+						Type:    "party_invite",
+						PartyID: inv.PartyID,
+						Summary: "Invite from " + inv.FromOnlineID,
+						Payload: inv,
+					})
+				}
+			}
+			return events, nil
+		},
+	})
 	pw := audio.NewPipeWireBridge(nil)
 	ve := voice.NewEngine(voice.EngineConfig{
 		AudioBridge: pw,
@@ -51,9 +74,15 @@ func main() {
 		Auth:   am,
 		Social: sc,
 		Chat:   cc,
+		Events: es,
 		Voice:  ve,
 		Audio:  pw,
 	})
+	defer srv.Close()
+
+	eventsCtx, stopEvents := context.WithCancel(context.Background())
+	defer stopEvents()
+	srv.StartEvents(eventsCtx)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -74,6 +103,8 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sigCh
+		stopEvents()
+		srv.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = ve.Leave(ctx)

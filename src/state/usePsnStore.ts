@@ -29,7 +29,9 @@ export function usePsnStore() {
     void refresh();
     const unsub = api.subscribeEvents((ev) => {
       setState((prev) => applyPsnEvent(prev, ev));
-      if (ev.type === "party_invite") {
+      if (ev.type === "auth_changed" && ev.authenticated) {
+        void refresh();
+      } else if (ev.type === "party_invite") {
         toaster.toast({ title: "PS5 Party Invite", body: ev.summary ?? "New party invitation received" });
       } else if (ev.type === "rejoin_available") {
         toaster.toast({ title: "PS5 Party Disconnected", body: "Sleep/resume detected. Open PS5 Chat to rejoin." });
@@ -59,13 +61,17 @@ export function usePsnStore() {
   const setParticipantVolume = useCallback(async (participantId: string, pct: number) => {
     const clamped = clampParticipantVolume(pct);
     const voice = await api.setVoiceControls({ participantId, participantVolumePct: clamped });
-    setState((s) => ({ ...s, voice }));
+    if (voice && Array.isArray(voice.participants)) {
+      setState((s) => ({ ...s, voice }));
+    }
   }, []);
 
   const setAudioMix = useCallback(async (balance: number) => {
     const clamped = clampAudioMix(balance);
     const voice = await api.setAudioMix(clamped);
-    setState((s) => ({ ...s, voice }));
+    if (voice && Array.isArray(voice.participants)) {
+      setState((s) => ({ ...s, voice }));
+    }
   }, []);
 
   const rejoinParty = useCallback(async () => {

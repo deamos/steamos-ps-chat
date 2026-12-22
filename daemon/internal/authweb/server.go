@@ -32,10 +32,11 @@ type Server struct {
 	httpSrv *http.Server
 	ln      net.Listener
 	nonce   string
-	active  atomic.Bool
-	used    atomic.Bool
-	timer   *time.Timer
-	onNPSSO func(ctx context.Context, npsso string) error
+	active   atomic.Bool
+	used     atomic.Bool
+	failures atomic.Int32
+	timer    *time.Timer
+	onNPSSO  func(ctx context.Context, npsso string) error
 }
 
 const formHTML = `<!doctype html>
@@ -136,6 +137,11 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "login session expired", http.StatusGone)
 		return
 	}
+	gotToken := r.URL.Query().Get("t")
+	if subtle.ConstantTimeCompare([]byte(gotToken), []byte(s.nonce)) != 1 {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = pageTmpl.Execute(w, struct{ Nonce string }{Nonce: s.nonce})
 }
@@ -149,6 +155,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "login session expired", http.StatusGone)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid form", http.StatusBadRequest)
 		return
@@ -169,7 +176,11 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.onNPSSO != nil {
 		if err := s.onNPSSO(r.Context(), npsso); err != nil {
-			s.used.Store(false)
+			if s.failures.Add(1) >= 3 {
+				go s.Stop()
+			} else {
+				s.used.Store(false)
+			}
 			http.Error(w, "authentication failed", http.StatusUnauthorized)
 			return
 		}

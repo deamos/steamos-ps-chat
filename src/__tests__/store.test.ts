@@ -47,4 +47,18 @@ describe("PSN store reducer", () => {
     expect(afterInvite.pendingInvites).toHaveLength(1);
     expect(afterInvite.pendingInvites[0].invitationId).toBe("inv-7");
   });
+
+  it("clearsSessionDataOnSignOutEvent", () => {
+    const start = createInitialState();
+    start.authenticated = true;
+    start.friends = [{ accountId: "1", onlineId: "Alex", onlineStatus: "online", inParty: false }];
+    start.threads = [{ groupId: "g1", groupName: "Squad", members: ["Alex"], unreadCount: 2, hasVoice: false }];
+    start.voice.connected = true;
+
+    const afterSignOut = applyPsnEvent(start, { type: "auth_changed", authenticated: false });
+    expect(afterSignOut.authenticated).toBe(false);
+    expect(afterSignOut.friends).toHaveLength(0);
+    expect(afterSignOut.threads).toHaveLength(0);
+    expect(afterSignOut.voice.connected).toBe(false);
+  });
 });

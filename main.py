@@ -21,6 +21,8 @@ class Plugin:
         self._port: Optional[int] = None
         self._secret: str = ""
         self._ws_task: Optional[asyncio.Task] = None
+        self._drain_tasks: List[asyncio.Task] = []
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     async def _main(self) -> None:
         self._secret = secrets.token_hex(32)
@@ -44,23 +46,42 @@ class Plugin:
         banner = json.loads(line.decode("utf-8").strip())
         self._port = int(banner["port"])
         decky.logger.info(f"ps5-chat-daemon listening on 127.0.0.1:{self._port}")
+        if getattr(self._proc, "stdout", None) is not None and hasattr(self._proc.stdout, "read"):
+            self._drain_tasks.append(asyncio.create_task(self._drain_stream(self._proc.stdout)))
+        if getattr(self._proc, "stderr", None) is not None and hasattr(self._proc.stderr, "read"):
+            self._drain_tasks.append(asyncio.create_task(self._drain_stream(self._proc.stderr)))
         self._ws_task = asyncio.create_task(self._start_ws_listener())
 
+    async def _drain_stream(self, stream: Any) -> None:
+        try:
+            while True:
+                line = await stream.readline()
+                if not line:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
+
     async def _unload(self) -> None:
-        if self._ws_task is not None:
-            self._ws_task.cancel()
+        for task in [*self._drain_tasks, *([self._ws_task] if self._ws_task else [])]:
+            task.cancel()
             try:
-                await self._ws_task
+                await task
             except asyncio.CancelledError:
                 pass
-            self._ws_task = None
+        self._drain_tasks = []
+        self._ws_task = None
 
         if self._proc is not None:
             try:
                 self._proc.terminate()
                 await asyncio.wait_for(self._proc.wait(), timeout=3.0)
             except Exception:
-                pass
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
             self._proc = None
         self._port = None
 
@@ -70,7 +91,7 @@ class Plugin:
     async def _start_ws_listener(self) -> None:
         if aiohttp is None or self._port is None:
             return
-        url = f"http://127.0.0.1:{self._port}/ws"
+        url = f"ws://127.0.0.1:{self._port}/ws"
         headers = {"Authorization": f"Bearer {self._secret}"}
         while True:
             try:
@@ -97,7 +118,7 @@ class Plugin:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
+            with self._opener.open(req, timeout=10.0) as resp:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else {"ok": True}
         except urllib.error.HTTPError as err:
@@ -139,7 +160,7 @@ class Plugin:
         )
 
     async def join_party(self, party_id: str) -> Dict[str, Any]:
-        return await self._call("POST", f"/parties/{urllib.parse.quote(party_id)}/join", {})
+        return await self._call("POST", f"/parties/{urllib.parse.quote(party_id, safe='')}/join", {})
 
     async def leave_party(self) -> Dict[str, Any]:
         return await self._call("POST", "/parties/leave", {})
@@ -149,21 +170,21 @@ class Plugin:
     ) -> Dict[str, Any]:
         return await self._call(
             "POST",
-            f"/invites/{urllib.parse.quote(invite_id)}/respond",
+            f"/invites/{urllib.parse.quote(invite_id, safe='')}/respond",
             {"accept": accept, "partyId": party_id},
         )
 
     async def get_messages(self, group_id: str, cursor: str = "") -> Dict[str, Any]:
-        qs = f"?cursor={urllib.parse.quote(cursor)}" if cursor else ""
-        return await self._call("GET", f"/chats/{urllib.parse.quote(group_id)}/messages{qs}")
+        qs = f"?cursor={urllib.parse.quote(cursor, safe='')}" if cursor else ""
+        return await self._call("GET", f"/chats/{urllib.parse.quote(group_id, safe='')}/messages{qs}")
 
     async def send_message(self, group_id: str, body: str) -> Dict[str, Any]:
         return await self._call(
-            "POST", f"/chats/{urllib.parse.quote(group_id)}/messages", {"body": body}
+            "POST", f"/chats/{urllib.parse.quote(group_id, safe='')}/messages", {"body": body}
         )
 
     async def start_group_voice(self, group_id: str) -> Dict[str, Any]:
-        return await self._call("POST", f"/chats/{urllib.parse.quote(group_id)}/voice", {})
+        return await self._call("POST", f"/chats/{urllib.parse.quote(group_id, safe='')}/voice", {})
 
     async def set_voice_controls(self, controls: Dict[str, Any]) -> Dict[str, Any]:
         return await self._call("POST", "/voice/controls", controls)

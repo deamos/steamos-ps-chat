@@ -99,7 +99,11 @@ func shouldRetryStatus(code int) bool {
 func retryDelay(resp *http.Response, base time.Duration, attempt int) time.Duration {
 	if ra := resp.Header.Get("Retry-After"); ra != "" {
 		if secs, err := strconv.Atoi(ra); err == nil && secs >= 0 {
-			return time.Duration(secs) * time.Second
+			d := time.Duration(secs) * time.Second
+			if d > 30*time.Second {
+				return 30 * time.Second
+			}
+			return d
 		}
 	}
 	return backoffDuration(base, attempt)

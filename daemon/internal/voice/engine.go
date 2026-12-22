@@ -119,6 +119,12 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		}
 	}
 
+	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+		if state == webrtc.ICEConnectionStateFailed || state == webrtc.ICEConnectionStateDisconnected {
+			e.handleSuspendDisconnect(partyID)
+		}
+	})
+
 	e.pc = pc
 	e.state.Connected = true
 	e.state.PartyID = partyID
@@ -144,7 +150,8 @@ func (e *Engine) watchSuspend(ctx context.Context, partyID string, last time.Tim
 			return
 		case <-ticker.C:
 			now := e.cfg.NowFunc()
-			delta := now.Sub(last)
+			// Strip monotonic reading via Round(0) so Linux S3/s2idle wall-clock jumps are detected.
+			delta := now.Round(0).Sub(last.Round(0))
 			last = now
 			if delta >= e.cfg.SuspendJumpThresh {
 				e.handleSuspendDisconnect(partyID)
@@ -167,6 +174,7 @@ func (e *Engine) handleSuspendDisconnect(partyID string) {
 	e.state.Connected = false
 	e.state.PartyID = ""
 	e.state.RejoinPartyID = partyID
+	e.state.Participants = []ParticipantState{}
 	e.mu.Unlock()
 
 	e.emit(VoiceEvent{

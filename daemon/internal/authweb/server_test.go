@@ -26,6 +26,16 @@ func TestQRAuthServerAcceptsValidNonceAndAutoShutsDown(t *testing.T) {
 	}
 	defer srv.Stop()
 
+	// GET / without token must be rejected so LAN peers cannot scrape nonce
+	getNoTok, err := http.Get(info.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	getNoTok.Body.Close()
+	if getNoTok.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET / without token status = %d, want 403", getNoTok.StatusCode)
+	}
+
 	form := url.Values{"nonce": {info.Nonce}, "npsso": {"valid-64-char-npsso"}}
 	resp, err := http.Post(info.URL+"/submit", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
 	if err != nil {

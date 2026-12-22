@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -151,7 +152,7 @@ func (s *SocialClient) CreateParty(ctx context.Context, name string, open bool, 
 
 func (s *SocialClient) JoinParty(ctx context.Context, partyID string) (PartySummary, error) {
 	var out PartySummary
-	path := fmt.Sprintf("%s/%s/members", epPartySessions, partyID)
+	path := fmt.Sprintf("%s/%s/members", epPartySessions, url.PathEscape(partyID))
 	if _, err := s.authedJSON(ctx, http.MethodPost, path, map[string]any{}, &out); err != nil {
 		return PartySummary{}, err
 	}
@@ -162,7 +163,7 @@ func (s *SocialClient) JoinParty(ctx context.Context, partyID string) (PartySumm
 }
 
 func (s *SocialClient) LeaveParty(ctx context.Context, partyID string) error {
-	path := fmt.Sprintf("%s/%s/members/me", epPartySessions, partyID)
+	path := fmt.Sprintf("%s/%s/members/me", epPartySessions, url.PathEscape(partyID))
 	_, err := s.authedJSON(ctx, http.MethodDelete, path, nil, nil)
 	return err
 }
@@ -172,7 +173,7 @@ func (s *SocialClient) RespondInvite(ctx context.Context, inviteID string, accep
 	if accept {
 		action = "accept"
 	}
-	path := fmt.Sprintf("%s/%s/%s", epPartyInvites, inviteID, action)
+	path := fmt.Sprintf("%s/%s/%s", epPartyInvites, url.PathEscape(inviteID), action)
 	_, err := s.authedJSON(ctx, http.MethodPost, path, map[string]any{}, nil)
 	return err
 }

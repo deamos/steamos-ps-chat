@@ -27,7 +27,6 @@ export const ActivePartyPanel: React.FC<ActivePartyPanelProps> = ({
           checked={voice.selfMuted}
           onChange={async (muted) => {
             await api.setVoiceControls({ selfMuted: muted });
-            onRefresh();
           }}
         />
       </PanelSectionRow>
@@ -52,7 +51,6 @@ export const ActivePartyPanel: React.FC<ActivePartyPanelProps> = ({
           value={Math.round(voice.noiseGateDb)}
           onChange={async (val) => {
             await api.setVoiceControls({ noiseGateDb: val });
-            onRefresh();
           }}
         />
       </PanelSectionRow>
@@ -77,7 +75,6 @@ export const ActivePartyPanel: React.FC<ActivePartyPanelProps> = ({
               checked={p.muted}
               onChange={async (muted) => {
                 await api.setVoiceControls({ participantId: p.accountId, participantMuted: muted });
-                onRefresh();
               }}
             />
           </div>

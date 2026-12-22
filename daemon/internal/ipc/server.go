@@ -22,6 +22,7 @@ type Deps struct {
 	Auth   *psn.AuthManager
 	Social *psn.SocialClient
 	Chat   *psn.ChatClient
+	Events *psn.EventStream
 	Voice  voice.VoiceWorker
 	Audio  audio.AudioBridge
 }
@@ -63,6 +64,30 @@ func NewServer(deps Deps) *Server {
 		go s.forwardVoiceEvents()
 	}
 	return s
+}
+
+func (s *Server) StartEvents(ctx context.Context) {
+	if s.deps.Events == nil {
+		return
+	}
+	ch, err := s.deps.Events.Subscribe(ctx)
+	if err != nil {
+		return
+	}
+	go func() {
+		for ev := range ch {
+			s.Broadcast(ev)
+		}
+	}()
+}
+
+func (s *Server) Close() {
+	s.mu.Lock()
+	if s.qrServer != nil {
+		s.qrServer.Stop()
+		s.qrServer = nil
+	}
+	s.mu.Unlock()
 }
 
 func (s *Server) forwardVoiceEvents() {
@@ -173,6 +198,10 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQRStart(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Auth != nil && s.deps.Auth.IsAuthenticated() {
+		http.Error(w, "already authenticated", http.StatusConflict)
+		return
+	}
 	s.mu.Lock()
 	if s.qrServer != nil {
 		s.qrServer.Stop()
@@ -194,6 +223,7 @@ func (s *Server) handleQRStart(w http.ResponseWriter, r *http.Request) {
 	}
 	s.qrServer = srv
 	s.mu.Unlock()
+	info.URL = info.URL + "/?t=" + info.Nonce
 	writeJSON(w, http.StatusOK, info)
 }
 
@@ -209,11 +239,13 @@ func (s *Server) handleNPSSO(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		return
 	}
+	s.Close()
 	s.Broadcast(map[string]any{"type": "auth_changed", "authenticated": true})
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true})
 }
 
 func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
+	s.Close()
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Leave(r.Context())
 	}

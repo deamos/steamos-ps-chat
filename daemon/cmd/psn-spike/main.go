@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -14,7 +15,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: psn-spike <auth|token> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: psn-spike <auth|token|friends|parties|set-status|threads|send> [flags]")
 		os.Exit(2)
 	}
 
@@ -23,13 +24,16 @@ func main() {
 		cacheDir = os.TempDir()
 	}
 	vaultDir := filepath.Join(cacheDir, "ps5-chat-spike")
-	v, err := vault.New(vaultDir)
+	v, _, err := vault.NewOrRecover(vaultDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "vault init failed: %v\n", err)
 		os.Exit(1)
 	}
 
-	am := psn.NewAuthManager(v, psn.NewHTTPClient(nil), psn.DefaultAuthBaseURL)
+	httpClient := psn.NewHTTPClient(nil)
+	am := psn.NewAuthManager(v, httpClient, psn.DefaultAuthBaseURL)
+	sc := psn.NewSocialClient(am, httpClient, psn.DefaultAPIBaseURL)
+	cc := psn.NewChatClient(am, httpClient, psn.DefaultAPIBaseURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -51,8 +55,39 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf("valid access token loaded (len=%d)\n", len(tok))
+	case "friends":
+		out, err := sc.ListOnlineFriends(ctx)
+		printResult(out, err)
+	case "parties":
+		out, err := sc.ListOpenParties(ctx)
+		printResult(out, err)
+	case "set-status":
+		fs := flag.NewFlagSet("set-status", flag.ExitOnError)
+		st := fs.String("status", "online", "online|busy|offline")
+		_ = fs.Parse(os.Args[2:])
+		err := sc.SetOnlineStatus(ctx, psn.OnlineStatus(*st))
+		printResult(map[string]string{"status": *st}, err)
+	case "threads":
+		out, err := cc.ListThreads(ctx)
+		printResult(out, err)
+	case "send":
+		fs := flag.NewFlagSet("send", flag.ExitOnError)
+		group := fs.String("group", "", "group ID")
+		text := fs.String("text", "", "message body")
+		_ = fs.Parse(os.Args[2:])
+		err := cc.SendMessage(ctx, *group, *text)
+		printResult(map[string]string{"sent": *text}, err)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n", os.Args[1])
 		os.Exit(2)
 	}
+}
+
+func printResult(v any, err error) {
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	raw, _ := json.MarshalIndent(v, "", "  ")
+	fmt.Println(string(raw))
 }

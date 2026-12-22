@@ -80,3 +80,17 @@ func TestIPCStateNeverLeaksPSNTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestIPCQRStartRefusesWhenAlreadyAuthenticated(t *testing.T) {
+	ts, secret := newTestIPCServer(t)
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/auth/qr/start", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer "+secret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /auth/qr/start: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("status = %d, want 409 Conflict when already authenticated", resp.StatusCode)
+	}
+}

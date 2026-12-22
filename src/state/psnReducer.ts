@@ -51,9 +51,12 @@ export function applyStatusUpdateResult(
 export function applyPsnEvent(state: AppState, ev: PsnEvent): AppState {
   switch (ev.type) {
     case "auth_changed":
+      if (!ev.authenticated) {
+        return createInitialState();
+      }
       return {
         ...state,
-        authenticated: Boolean(ev.authenticated),
+        authenticated: true,
       };
     case "presence_changed":
       return {

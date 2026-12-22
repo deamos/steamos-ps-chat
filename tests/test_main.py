@@ -107,6 +107,20 @@ class TestMainSupervisor(unittest.IsolatedAsyncioTestCase):
             srv.shutdown()
             srv.server_close()
 
+    async def test_path_quoting_escapes_slashes_in_ids(self):
+        import main
+
+        plugin = main.Plugin()
+        seen_paths = []
+
+        async def fake_call(method, path, body=None):
+            seen_paths.append(path)
+            return {"ok": True}
+
+        with patch.object(plugin, "_call", side_effect=fake_call):
+            await plugin.join_party("../auth/signout")
+            self.assertEqual(seen_paths[0], "/parties/..%2Fauth%2Fsignout/join")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -49,6 +49,26 @@ func New(dir string) (*Vault, error) {
 	return v, nil
 }
 
+// NewOrRecover opens the vault, purging corrupted key/ciphertext files so the
+// daemon starts cleanly in signed-out state instead of crash-looping.
+func NewOrRecover(dir string) (*Vault, bool, error) {
+	v, err := New(dir)
+	if err == nil {
+		return v, false, nil
+	}
+	if !errors.Is(err, ErrVaultCorrupted) {
+		return nil, false, err
+	}
+	for _, name := range []string{encFileName, keyFileName} {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+	v, err = New(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	return v, true, nil
+}
+
 func (v *Vault) keyPath() string { return filepath.Join(v.dir, keyFileName) }
 func (v *Vault) encPath() string { return filepath.Join(v.dir, encFileName) }
 

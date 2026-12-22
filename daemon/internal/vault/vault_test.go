@@ -106,3 +106,20 @@ func TestVaultCorruptedFileReturnsErrVaultCorrupted(t *testing.T) {
 		t.Fatalf("Load() on corrupted file err = %v, want ErrVaultCorrupted", err)
 	}
 }
+
+func TestVaultRecoverFromCorruptedKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "vault.key"), []byte("short-bad-key"), 0o600); err != nil {
+		t.Fatalf("write bad key: %v", err)
+	}
+	v, recovered, err := vault.NewOrRecover(dir)
+	if err != nil {
+		t.Fatalf("NewOrRecover failed: %v", err)
+	}
+	if !recovered {
+		t.Fatal("expected recovered=true for corrupted vault.key")
+	}
+	if _, err := v.Load(); !errors.Is(err, vault.ErrVaultNotFound) {
+		t.Fatalf("Load() after recovery err = %v, want ErrVaultNotFound", err)
+	}
+}
