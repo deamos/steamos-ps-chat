@@ -78,7 +78,17 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 	se := webrtc.SettingEngine{}
 	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
-	se.SetICETimeouts(15*time.Second, 25*time.Second, 2*time.Second)
+	se.SetSTUNGatherTimeout(1500 * time.Millisecond)
+	se.SetICEMaxBindingRequests(30)
+	se.SetICETimeouts(20*time.Second, 30*time.Second, 1*time.Second)
+	se.SetInterfaceFilter(func(iface string) bool {
+		for _, skip := range []string{"lo", "docker", "br-", "veth", "virbr"} {
+			if iface == skip || strings.HasPrefix(iface, skip) {
+				return false
+			}
+		}
+		return true
+	})
 
 	var gNet *googNet
 	if gn, err := newGoogNet(); err == nil {
@@ -225,10 +235,10 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			e.mu.Unlock()
 			return fmt.Errorf("voice: set local answer: %w", err)
 		}
-		// Wait for ICE candidates to be gathered into LocalDescription before submitting to Sony.
+		// Gather ICE candidates briefly (<=1.5s) so SubmitAnswer reaches Sony before ICE checks exhaust.
 		select {
 		case <-gatherComplete:
-		case <-time.After(6 * time.Second):
+		case <-time.After(1500 * time.Millisecond):
 		case <-ctx.Done():
 		}
 		localSDP := answer.SDP
