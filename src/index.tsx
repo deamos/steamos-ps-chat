@@ -41,7 +41,7 @@ const Content: React.FC = () => {
   }
 
   if (!state.authenticated) {
-    return <AuthView onAuthenticated={refresh} />;
+    return <AuthView settingsFilePath={state.settingsFilePath} onAuthenticated={refresh} />;
   }
 
   return (

@@ -1,22 +1,35 @@
 import { ButtonItem, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
+import QRCode from "qrcode";
 import React, { useState } from "react";
 import { api } from "../api/client";
 import type { QRSessionInfo } from "../types";
 
 interface AuthViewProps {
+  settingsFilePath?: string;
   onAuthenticated: () => void;
 }
 
-export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
+export const AuthView: React.FC<AuthViewProps> = ({ settingsFilePath, onAuthenticated }) => {
   const [qr, setQr] = useState<QRSessionInfo | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [npsso, setNpsso] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const handleStartQr = async () => {
     setError("");
-    const info = await api.startQrLogin();
-    setQr(info);
+    try {
+      const info = await api.startQrLogin();
+      setQr(info);
+      const dataUrl = await QRCode.toDataURL(info.url, {
+        width: 220,
+        margin: 2,
+        color: { dark: "#000000", light: "#ffffff" },
+      });
+      setQrDataUrl(dataUrl);
+    } catch {
+      setError("Failed to start LAN QR login session.");
+    }
   };
 
   const handleSubmitNpsso = async () => {
@@ -55,21 +68,54 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
 
       <PanelSectionRow>
         <ButtonItem layout="below" onClick={handleStartQr}>
-          Start Phone / LAN Companion Login
+          {qr ? "Refresh Phone Login QR Code" : "Show Phone Login QR Code"}
         </ButtonItem>
       </PanelSectionRow>
 
-      {qr && (
+      {qr && qrDataUrl && (
         <PanelSectionRow>
-          <div style={{ fontSize: "12px", padding: "6px 0" }}>
-            Open on your phone (same Wi-Fi): <code>{qr.url}</code>
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: "6px",
+              width: "100%",
+              padding: "6px 0",
+            }}
+          >
+            <img
+              src={qrDataUrl}
+              alt="Scan with phone to sign in"
+              style={{ width: "180px", height: "180px", borderRadius: "8px", background: "#fff" }}
+            />
+            <div style={{ fontSize: "11px", opacity: 0.8, textAlign: "center" }}>
+              Scan on your phone (same Wi-Fi) or open:
+              <br />
+              <code style={{ wordBreak: "break-all" }}>{qr.url}</code>
+            </div>
           </div>
+        </PanelSectionRow>
+      )}
+
+      {settingsFilePath && (
+        <PanelSectionRow>
+          <div style={{ fontSize: "11px", opacity: 0.85, width: "100%" }}>
+            Or edit <code>{settingsFilePath}</code> and set <code>{"{\"npsso\": \"...\"}"}</code>:
+          </div>
+        </PanelSectionRow>
+      )}
+      {settingsFilePath && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={onAuthenticated}>
+            Load NPSSO from settings.json
+          </ButtonItem>
         </PanelSectionRow>
       )}
 
       <PanelSectionRow>
         <TextField
-          label="Manual NPSSO Fallback"
+          label="Manual NPSSO Paste"
           value={npsso}
           onChange={(e) => setNpsso(e.target.value)}
         />

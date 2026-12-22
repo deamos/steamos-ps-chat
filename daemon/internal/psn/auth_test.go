@@ -114,3 +114,55 @@ func TestConcurrentAccessTokenSingleRefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadNPSSOFromSettingsJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/authz/v3/oauth/authorize":
+			w.Header().Set("Location", "com.scee.psxandroid.scecompcall://redirect/?code=v3.filecode")
+			w.WriteHeader(http.StatusFound)
+		case "/api/authz/v3/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "acc-from-file",
+				"refresh_token": "ref-from-file",
+				"expires_in":    3600,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	v, err := vault.New(dir)
+	if err != nil {
+		t.Fatalf("vault.New: %v", err)
+	}
+	am := psn.NewAuthManager(v, psn.NewHTTPClient(srv.Client()), srv.URL)
+
+	// First call creates template settings.json if missing and returns false
+	ok, err := am.TryAuthFromSettingsFile(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("TryAuthFromSettingsFile (empty): %v", err)
+	}
+	if ok {
+		t.Fatal("expected ok=false when settings.json has empty npsso")
+	}
+
+	// User edits settings.json to add npsso
+	if err := psn.WriteSettingsTemplate(dir, "file-npsso-123"); err != nil {
+		t.Fatalf("WriteSettingsTemplate: %v", err)
+	}
+	ok, err = am.TryAuthFromSettingsFile(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("TryAuthFromSettingsFile (populated): %v", err)
+	}
+	if !ok {
+		t.Fatal("expected ok=true after populating npsso in settings.json")
+	}
+	tok, err := am.AccessToken(context.Background())
+	if err != nil || tok != "acc-from-file" {
+		t.Fatalf("AccessToken = %q, err = %v", tok, err)
+	}
+}

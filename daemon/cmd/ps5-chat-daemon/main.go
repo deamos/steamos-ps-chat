@@ -40,6 +40,11 @@ func main() {
 
 	httpClient := psn.NewHTTPClient(nil)
 	am := psn.NewAuthManager(v, httpClient, psn.DefaultAuthBaseURL)
+	if !am.IsAuthenticated() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = am.TryAuthFromSettingsFile(ctx, *settingsDir)
+		cancel()
+	}
 	sc := psn.NewSocialClient(am, httpClient, psn.DefaultAPIBaseURL)
 	cc := psn.NewChatClient(am, httpClient, psn.DefaultAPIBaseURL)
 	es := psn.NewEventStream(psn.EventStreamConfig{
@@ -70,13 +75,14 @@ func main() {
 	defer ve.Close()
 
 	srv := ipc.NewServer(ipc.Deps{
-		Secret: secret,
-		Auth:   am,
-		Social: sc,
-		Chat:   cc,
-		Events: es,
-		Voice:  ve,
-		Audio:  pw,
+		Secret:      secret,
+		SettingsDir: *settingsDir,
+		Auth:        am,
+		Social:      sc,
+		Chat:        cc,
+		Events:      es,
+		Voice:       ve,
+		Audio:       pw,
 	})
 	defer srv.Close()
 

@@ -1,0 +1,71 @@
+package psn
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const SettingsFileName = "settings.json"
+
+type SettingsFile struct {
+	NPSSO string `json:"npsso"`
+}
+
+func SettingsFilePath(dir string) string {
+	return filepath.Join(dir, SettingsFileName)
+}
+
+func WriteSettingsTemplate(dir, npsso string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(SettingsFile{NPSSO: npsso}, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	return os.WriteFile(SettingsFilePath(dir), raw, 0o600)
+}
+
+// TryAuthFromSettingsFile ensures <dir>/settings.json exists and, if it contains
+// a non-empty "npsso" token that differs from the currently active session,
+// exchanges it via Sony OAuth and saves tokens into the encrypted vault.
+func (a *AuthManager) TryAuthFromSettingsFile(ctx context.Context, dir string) (bool, error) {
+	if dir == "" {
+		return false, nil
+	}
+	path := SettingsFilePath(dir)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			_ = WriteSettingsTemplate(dir, "")
+			return false, nil
+		}
+		return false, err
+	}
+
+	var cfg SettingsFile
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return false, nil
+	}
+	npsso := strings.TrimSpace(cfg.NPSSO)
+	if npsso == "" {
+		return false, nil
+	}
+
+	a.mu.Lock()
+	alreadyUsing := a.cached != nil && a.cached.NPSSO == npsso && a.cached.RefreshToken != ""
+	a.mu.Unlock()
+	if alreadyUsing {
+		return true, nil
+	}
+
+	if _, err := a.ExchangeNPSSO(ctx, npsso); err != nil {
+		return false, err
+	}
+	return true, nil
+}

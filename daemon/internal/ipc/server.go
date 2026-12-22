@@ -18,17 +18,19 @@ import (
 )
 
 type Deps struct {
-	Secret string
-	Auth   *psn.AuthManager
-	Social *psn.SocialClient
-	Chat   *psn.ChatClient
-	Events *psn.EventStream
-	Voice  voice.VoiceWorker
-	Audio  audio.AudioBridge
+	Secret      string
+	SettingsDir string
+	Auth        *psn.AuthManager
+	Social      *psn.SocialClient
+	Chat        *psn.ChatClient
+	Events      *psn.EventStream
+	Voice       voice.VoiceWorker
+	Audio       audio.AudioBridge
 }
 
 type AppState struct {
 	Authenticated         bool               `json:"authenticated"`
+	SettingsFilePath      string             `json:"settingsFilePath,omitempty"`
 	OnlineStatus          psn.OnlineStatus   `json:"onlineStatus"`
 	PresenceWriteDegraded bool               `json:"presenceWriteDegraded"`
 	Friends               []psn.Friend       `json:"friends"`
@@ -161,6 +163,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Auth != nil && !s.deps.Auth.IsAuthenticated() && s.deps.SettingsDir != "" {
+		_, _ = s.deps.Auth.TryAuthFromSettingsFile(r.Context(), s.deps.SettingsDir)
+	}
+
 	s.mu.RLock()
 	st := AppState{
 		Authenticated:         s.deps.Auth != nil && s.deps.Auth.IsAuthenticated(),
@@ -170,6 +176,9 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		OpenParties:           []psn.PartySummary{},
 		PendingInvites:        []psn.PartyInvite{},
 		Threads:               []psn.ChatThread{},
+	}
+	if s.deps.SettingsDir != "" {
+		st.SettingsFilePath = psn.SettingsFilePath(s.deps.SettingsDir)
 	}
 	s.mu.RUnlock()
 

@@ -90,6 +90,7 @@ export interface QRSessionInfo {
 
 export interface AppState {
   authenticated: boolean;
+  settingsFilePath?: string;
   onlineStatus: OnlineStatus;
   presenceWriteDegraded: boolean;
   friends: Friend[];
