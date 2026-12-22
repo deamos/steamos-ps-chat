@@ -33,6 +33,15 @@ const (
 func (s *SocialClient) GetMyProfile(ctx context.Context) (SelfProfile, error) {
 	out := SelfProfile{OnlineStatus: StatusOffline}
 
+	accountID, err := s.auth.AccountID(ctx)
+	if err == nil && accountID != "" {
+		out.AccountID = accountID
+	}
+	profilePath := epMyProfile
+	if accountID != "" {
+		profilePath = fmt.Sprintf("/api/userProfile/v1/internal/users/%s/profiles", url.PathEscape(accountID))
+	}
+
 	var profResp struct {
 		AccountID      string `json:"accountId"`
 		OnlineID       string `json:"onlineId"`
@@ -66,7 +75,7 @@ func (s *SocialClient) GetMyProfile(ctx context.Context) (SelfProfile, error) {
 		} `json:"profile"`
 	}
 
-	if _, err := s.authedJSON(ctx, http.MethodGet, epMyProfile, nil, &profResp); err == nil {
+	if _, err := s.authedJSON(ctx, http.MethodGet, profilePath, nil, &profResp); err == nil {
 		out.AccountID = profResp.AccountID
 		out.OnlineID = profResp.OnlineID
 		fn, ln := profResp.PersonalDetail.FirstName, profResp.PersonalDetail.LastName
@@ -362,7 +371,8 @@ func (s *SocialClient) ListOpenParties(ctx context.Context) ([]PartySummary, err
 	}
 	if _, err := s.authedJSON(ctx, http.MethodGet, epMyPartySessions, nil, &myResp); err == nil {
 		for _, m := range myResp.V2UserPartySessions {
-			addRaw([]PartySummary{{ID: m.SessionID, Name: m.SessionName, Joinable: true}})
+			hydrated := s.fetchPartyDetail(ctx, m.SessionID, m.SessionName)
+			addRaw([]PartySummary{hydrated})
 		}
 	}
 
@@ -385,11 +395,51 @@ func (s *SocialClient) ListOpenParties(ctx context.Context) ([]PartySummary, err
 	}
 	if _, err := s.authedJSON(ctx, http.MethodGet, epGroupOpenParties, nil, &groupResp); err == nil {
 		for _, g := range groupResp.OpenPartySessions {
-			addRaw([]PartySummary{{ID: g.SessionID, Name: g.Name, Joinable: true}})
+			hydrated := s.fetchPartyDetail(ctx, g.SessionID, g.Name)
+			addRaw([]PartySummary{hydrated})
 		}
 	}
 
 	return open, nil
+}
+
+func (s *SocialClient) fetchPartyDetail(ctx context.Context, sessionID, fallbackName string) PartySummary {
+	out := PartySummary{
+		ID:         sessionID,
+		Name:       fallbackName,
+		Joinable:   true,
+		MaxMembers: 16,
+		Members:    []PartyMember{},
+	}
+	if sessionID == "" {
+		return out
+	}
+	var detail struct {
+		SessionName string `json:"sessionName"`
+		MaxMembers  int    `json:"maxMembers"`
+		Members     struct {
+			Players []struct {
+				AccountID string `json:"accountId"`
+				OnlineID  string `json:"onlineId"`
+			} `json:"players"`
+		} `json:"members"`
+	}
+	path := fmt.Sprintf("%s/%s?fields=sessionName,maxMembers,members", epPartySessions, url.PathEscape(sessionID))
+	if _, err := s.authedJSON(ctx, http.MethodGet, path, nil, &detail); err == nil {
+		if detail.SessionName != "" {
+			out.Name = detail.SessionName
+		}
+		if detail.MaxMembers > 0 {
+			out.MaxMembers = detail.MaxMembers
+		}
+		for _, p := range detail.Members.Players {
+			out.Members = append(out.Members, PartyMember{
+				AccountID: p.AccountID,
+				OnlineID:  p.OnlineID,
+			})
+		}
+	}
+	return out
 }
 
 func (s *SocialClient) ListPendingInvites(ctx context.Context) ([]PartyInvite, error) {
@@ -443,7 +493,7 @@ func (s *SocialClient) CreateParty(ctx context.Context, name string, open bool, 
 					{
 						"accountId":          "me",
 						"platform":           "me",
-						"voiceChatActivated": false,
+						"voiceChatActivated": true,
 						"customData4":        defaultMemberCustomData4(),
 						"pushContexts":       []map[string]string{{"contextId": uuid.NewString()}},
 					},
@@ -497,15 +547,32 @@ func (s *SocialClient) CreateParty(ctx context.Context, name string, open bool, 
 }
 
 func (s *SocialClient) JoinParty(ctx context.Context, partyID string) (PartySummary, error) {
-	var out PartySummary
 	path := fmt.Sprintf("%s/%s/members", epPartySessions, url.PathEscape(partyID))
-	if _, err := s.authedJSON(ctx, http.MethodPost, path, map[string]any{}, &out); err != nil {
+	joinBody := map[string]any{
+		"players": []map[string]any{
+			{
+				"accountId":          "me",
+				"platform":           "me",
+				"voiceChatActivated": true,
+				"customData4":        defaultMemberCustomData4(),
+				"pushContexts":       []map[string]string{{"contextId": uuid.NewString()}},
+			},
+		},
+	}
+	code, err := s.authedJSON(ctx, http.MethodPost, path, joinBody, nil)
+	if err != nil {
+		// If already a member (e.g. creator re-entering voice), activate voice via PATCH.
+		if code == http.StatusConflict || code == http.StatusBadRequest || code == http.StatusForbidden {
+			patchPath := fmt.Sprintf("%s/%s/members/me", epPartySessions, url.PathEscape(partyID))
+			if _, patchErr := s.authedJSON(ctx, http.MethodPatch, patchPath, map[string]any{
+				"voiceChatActivated": true,
+			}, nil); patchErr == nil {
+				return s.fetchPartyDetail(ctx, partyID, ""), nil
+			}
+		}
 		return PartySummary{}, err
 	}
-	if out.ID == "" {
-		out.ID = partyID
-	}
-	return out, nil
+	return s.fetchPartyDetail(ctx, partyID, ""), nil
 }
 
 func (s *SocialClient) LeaveParty(ctx context.Context, partyID string) error {

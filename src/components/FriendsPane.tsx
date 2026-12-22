@@ -1,4 +1,4 @@
-import { ButtonItem, PanelSection, PanelSectionRow } from "@decky/ui";
+import { Focusable, PanelSection, PanelSectionRow } from "@decky/ui";
 import React from "react";
 import { api } from "../api/client";
 import type { Friend } from "../types";
@@ -19,25 +19,28 @@ export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, o
       ) : (
         friends.map((f) => (
           <PanelSectionRow key={f.accountId}>
-            <div
+            <Focusable
+              flow-children="horizontal"
               style={{
                 display: "flex",
-                flexDirection: "column",
-                gap: "6px",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
                 width: "100%",
                 padding: "4px 0",
                 borderBottom: "1px solid rgba(255,255,255,0.06)",
+                boxSizing: "border-box",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: 1 }}>
                 <div style={{ position: "relative", flexShrink: 0 }}>
                   {f.avatarUrl ? (
                     <img
                       src={f.avatarUrl}
                       alt={f.onlineId}
                       style={{
-                        width: "34px",
-                        height: "34px",
+                        width: "30px",
+                        height: "30px",
                         borderRadius: "50%",
                         objectFit: "cover",
                         display: "block",
@@ -47,15 +50,15 @@ export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, o
                   ) : (
                     <div
                       style={{
-                        width: "34px",
-                        height: "34px",
+                        width: "30px",
+                        height: "30px",
                         borderRadius: "50%",
                         background: "#2d3748",
                         color: "#fff",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
-                        fontSize: "11px",
+                        fontSize: "10px",
                         fontWeight: 700,
                       }}
                     >
@@ -67,8 +70,8 @@ export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, o
                       position: "absolute",
                       right: "-1px",
                       bottom: "-1px",
-                      width: "9px",
-                      height: "9px",
+                      width: "8px",
+                      height: "8px",
                       borderRadius: "50%",
                       background: f.onlineStatus === "busy" ? "#f85149" : "#3fb950",
                       border: "2px solid #141923",
@@ -79,7 +82,7 @@ export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, o
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div
                     style={{
-                      fontSize: "13px",
+                      fontSize: "12px",
                       fontWeight: 600,
                       whiteSpace: "nowrap",
                       overflow: "hidden",
@@ -90,34 +93,60 @@ export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, o
                   </div>
                   <div
                     style={{
-                      fontSize: "11px",
-                      opacity: 0.72,
+                      fontSize: "10px",
+                      opacity: 0.7,
                       whiteSpace: "nowrap",
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                     }}
                   >
                     {f.gameTitle ? f.gameTitle : f.onlineStatus === "busy" ? "Busy" : "Online"}
-                    {f.inParty ? " • In Party" : ""}
+                    {f.inParty ? " • Party" : ""}
                   </div>
                 </div>
               </div>
 
-              <ButtonItem layout="below" onClick={() => onOpenChat(f)}>
-                Message
-              </ButtonItem>
-              {f.inParty && f.partyId && (
-                <ButtonItem
-                  layout="below"
-                  onClick={async () => {
-                    await api.joinParty(f.partyId!);
-                    onRefresh();
+              <div style={{ display: "flex", gap: "4px", flexShrink: 0 }}>
+                <Focusable
+                  onActivate={() => onOpenChat(f)}
+                  onClick={() => onOpenChat(f)}
+                  style={{
+                    background: "rgba(255,255,255,0.1)",
+                    color: "#fff",
+                    borderRadius: "6px",
+                    padding: "4px 8px",
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    cursor: "pointer",
                   }}
                 >
-                  Join Party
-                </ButtonItem>
-              )}
-            </div>
+                  Msg
+                </Focusable>
+                {f.inParty && f.partyId && (
+                  <Focusable
+                    onActivate={async () => {
+                      await api.joinParty(f.partyId!);
+                      onRefresh();
+                    }}
+                    onClick={async () => {
+                      await api.joinParty(f.partyId!);
+                      onRefresh();
+                    }}
+                    style={{
+                      background: "#0070d1",
+                      color: "#fff",
+                      borderRadius: "6px",
+                      padding: "4px 8px",
+                      fontSize: "10px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Join
+                  </Focusable>
+                )}
+              </div>
+            </Focusable>
           </PanelSectionRow>
         ))
       )}

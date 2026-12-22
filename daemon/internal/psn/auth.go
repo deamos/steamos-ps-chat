@@ -3,6 +3,7 @@ package psn
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -187,6 +188,33 @@ func (a *AuthManager) SignOut() error {
 	defer a.mu.Unlock()
 	a.cached = nil
 	return a.vault.Purge()
+}
+
+// AccountID decodes the numeric Sony account_id claim from the current JWT access token.
+func (a *AuthManager) AccountID(ctx context.Context) (string, error) {
+	tok, err := a.AccessToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	parts := strings.Split(tok, ".")
+	if len(parts) < 2 {
+		return "", fmt.Errorf("psn: access token is not a JWT")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", fmt.Errorf("psn: decode jwt payload: %w", err)
+	}
+	var claims struct {
+		AccountID json.RawMessage `json:"account_id"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || len(claims.AccountID) == 0 {
+		return "", fmt.Errorf("psn: jwt missing account_id")
+	}
+	id := strings.Trim(string(claims.AccountID), `" `)
+	if id == "" {
+		return "", fmt.Errorf("psn: empty account_id in jwt")
+	}
+	return id, nil
 }
 
 func (a *AuthManager) fetchAuthCode(ctx context.Context, npsso, deviceID string) (string, error) {

@@ -316,6 +316,10 @@ func (s *Server) handleCreateParty(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
+	// Auto-join voice session on newly created party (non-fatal if rtcBridge is not yet active).
+	if s.deps.Voice != nil {
+		_ = s.deps.Voice.Join(r.Context(), party.ID)
+	}
 	writeJSON(w, http.StatusOK, party)
 }
 
@@ -323,7 +327,7 @@ func (s *Server) handleJoinParty(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	party, err := s.deps.Social.JoinParty(r.Context(), id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
 	if s.deps.Voice != nil {

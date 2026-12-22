@@ -100,8 +100,15 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
                 layout="below"
                 label={`${p.partyName || "PlayStation Party"} (${p.members.length}/${p.maxMembers || 16})`}
                 onClick={async () => {
-                  await api.joinParty(p.partySessionId);
-                  onRefresh();
+                  setError("");
+                  const res = (await api.joinParty(p.partySessionId)) as PartySummary & {
+                    error?: string;
+                  };
+                  if (res?.error) {
+                    setError(res.error);
+                  } else {
+                    onRefresh();
+                  }
                 }}
               >
                 Join Party

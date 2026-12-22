@@ -11,25 +11,37 @@ import {
   normalizeAppState,
 } from "./psnReducer";
 
+let cachedState: AppState | null = null;
+
 export function usePsnStore() {
-  const [state, setState] = useState<AppState>(createInitialState);
-  const [loading, setLoading] = useState(true);
+  const [state, setState] = useState<AppState>(() => cachedState ?? createInitialState());
+  const [loading, setLoading] = useState(() => cachedState === null);
+
+  const updateState = useCallback((updater: AppState | ((prev: AppState) => AppState)) => {
+    setState((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      cachedState = next;
+      return next;
+    });
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
       const next = await api.getState();
       if (next && typeof next.authenticated === "boolean") {
-        setState(normalizeAppState(next));
+        updateState(normalizeAppState(next));
       }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [updateState]);
 
   useEffect(() => {
-    void refresh();
+    if (cachedState === null) {
+      void refresh();
+    }
     const unsub = api.subscribeEvents((ev) => {
-      setState((prev) => applyPsnEvent(prev, ev));
+      updateState((prev) => applyPsnEvent(prev, ev));
       if (ev.type === "auth_changed" && ev.authenticated) {
         void refresh();
       } else if (ev.type === "party_invite") {
@@ -41,14 +53,14 @@ export function usePsnStore() {
     return () => {
       unsub();
     };
-  }, [refresh]);
+  }, [refresh, updateState]);
 
   const setOnlineStatus = useCallback(
     async (status: OnlineStatus) => {
       const prevStatus = state.onlineStatus;
-      setState((s) => ({ ...s, onlineStatus: status }));
+      updateState((s) => ({ ...s, onlineStatus: status }));
       const res = await api.setOnlineStatus(status);
-      setState((s) => applyStatusUpdateResult(s, prevStatus, res));
+      updateState((s) => applyStatusUpdateResult(s, prevStatus, res));
       if (res.degraded) {
         toaster.toast({
           title: "Online Status Read-Only",
@@ -56,24 +68,24 @@ export function usePsnStore() {
         });
       }
     },
-    [state.onlineStatus]
+    [state.onlineStatus, updateState]
   );
 
   const setParticipantVolume = useCallback(async (participantId: string, pct: number) => {
     const clamped = clampParticipantVolume(pct);
     const voice = await api.setVoiceControls({ participantId, participantVolumePct: clamped });
     if (voice && Array.isArray(voice.participants)) {
-      setState((s) => ({ ...s, voice }));
+      updateState((s) => ({ ...s, voice }));
     }
-  }, []);
+  }, [updateState]);
 
   const setAudioMix = useCallback(async (balance: number) => {
     const clamped = clampAudioMix(balance);
     const voice = await api.setAudioMix(clamped);
     if (voice && Array.isArray(voice.participants)) {
-      setState((s) => ({ ...s, voice }));
+      updateState((s) => ({ ...s, voice }));
     }
-  }, []);
+  }, [updateState]);
 
   const rejoinParty = useCallback(async () => {
     const target = state.voice.rejoinPartyId;

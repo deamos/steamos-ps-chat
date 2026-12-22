@@ -19,6 +19,8 @@ const TABS: { id: MainTab; label: string }[] = [
   { id: "settings", label: "Settings" },
 ];
 
+let cachedTab: MainTab = "parties";
+
 const Content: React.FC = () => {
   const {
     state,
@@ -28,8 +30,13 @@ const Content: React.FC = () => {
     setAudioMix,
     rejoinParty,
   } = usePsnStore();
-  const [tab, setTab] = useState<MainTab>("parties");
+  const [tab, setTabState] = useState<MainTab>(() => cachedTab);
   const [jumpLatestSignal, setJumpLatestSignal] = useState(0);
+
+  const setTab = (next: MainTab) => {
+    cachedTab = next;
+    setTabState(next);
+  };
 
   const cycleTab = (delta: number) => {
     const idx = TABS.findIndex((t) => t.id === tab);
@@ -140,6 +147,8 @@ const Content: React.FC = () => {
       )}
       {tab === "chats" && (
         <ChatsPane
+          me={state.me}
+          friends={state.friends}
           threads={state.threads}
           jumpLatestSignal={jumpLatestSignal}
           onRefresh={refresh}
