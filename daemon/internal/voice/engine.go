@@ -1,0 +1,299 @@
+package voice
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/davidlockwood/ps5_chat/daemon/internal/audio"
+	"github.com/pion/webrtc/v4"
+)
+
+type EngineConfig struct {
+	NowFunc           func() time.Time
+	HeartbeatInterval time.Duration
+	SuspendJumpThresh time.Duration
+	Signaler          Signaler
+	AudioBridge       audio.AudioBridge
+	ICEServers        []webrtc.ICEServer
+}
+
+type Engine struct {
+	mu          sync.Mutex
+	cfg         EngineConfig
+	mixer       *audio.Mixer
+	state       VoiceState
+	pc          *webrtc.PeerConnection
+	events      chan VoiceEvent
+	stopWatch   context.CancelFunc
+	closed      bool
+}
+
+func NewEngine(cfg EngineConfig) *Engine {
+	if cfg.NowFunc == nil {
+		cfg.NowFunc = time.Now
+	}
+	if cfg.HeartbeatInterval <= 0 {
+		cfg.HeartbeatInterval = 2 * time.Second
+	}
+	if cfg.SuspendJumpThresh <= 0 {
+		cfg.SuspendJumpThresh = 15 * time.Second
+	}
+	if cfg.AudioBridge == nil {
+		cfg.AudioBridge = audio.NewPipeWireBridge(nil)
+	}
+	if len(cfg.ICEServers) == 0 {
+		cfg.ICEServers = []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
+	}
+	return &Engine{
+		cfg:    cfg,
+		mixer:  audio.NewMixer(),
+		events: make(chan VoiceEvent, 32),
+		state: VoiceState{
+			NoiseGateDB:     -45.0,
+			AudioMixBalance: 0.5,
+			Participants:    []ParticipantState{},
+		},
+	}
+}
+
+func (e *Engine) Join(ctx context.Context, partyID string) error {
+	e.mu.Lock()
+
+	if e.pc != nil {
+		_ = e.pc.Close()
+		e.pc = nil
+	}
+	if e.stopWatch != nil {
+		e.stopWatch()
+		e.stopWatch = nil
+	}
+
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: e.cfg.ICEServers})
+	if err != nil {
+		e.mu.Unlock()
+		return fmt.Errorf("voice: create peer connection: %w", err)
+	}
+
+	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionSendrecv,
+	}); err != nil {
+		_ = pc.Close()
+		e.mu.Unlock()
+		return fmt.Errorf("voice: add audio transceiver: %w", err)
+	}
+
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		_ = pc.Close()
+		e.mu.Unlock()
+		return fmt.Errorf("voice: create offer: %w", err)
+	}
+	if err := pc.SetLocalDescription(offer); err != nil {
+		_ = pc.Close()
+		e.mu.Unlock()
+		return fmt.Errorf("voice: set local description: %w", err)
+	}
+	outboundSDP := AdaptSonySDP(offer.SDP, SonySDPConfig{
+		PreferActiveDTLS:  false,
+		MaxAverageBitrate: 64000,
+	})
+
+	if e.cfg.Signaler != nil {
+		answerSDP, err := e.cfg.Signaler.ExchangeSDP(ctx, partyID, outboundSDP)
+		if err != nil {
+			_ = pc.Close()
+			e.mu.Unlock()
+			return fmt.Errorf("voice: signal exchange: %w", err)
+		}
+		if answerSDP != "" {
+			if err := pc.SetRemoteDescription(webrtc.SessionDescription{
+				Type: webrtc.SDPTypeAnswer,
+				SDP:  answerSDP,
+			}); err != nil {
+				_ = pc.Close()
+				e.mu.Unlock()
+				return fmt.Errorf("voice: set remote description: %w", err)
+			}
+		}
+	}
+
+	e.pc = pc
+	e.state.Connected = true
+	e.state.PartyID = partyID
+	e.state.RejoinPartyID = ""
+
+	watchCtx, cancel := context.WithCancel(context.Background())
+	e.stopWatch = cancel
+	startNow := e.cfg.NowFunc()
+	go e.watchSuspend(watchCtx, partyID, startNow)
+	e.mu.Unlock()
+
+	e.emit(VoiceEvent{Type: "voice_connected", PartyID: partyID})
+	return nil
+}
+
+func (e *Engine) watchSuspend(ctx context.Context, partyID string, last time.Time) {
+	ticker := time.NewTicker(e.cfg.HeartbeatInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			now := e.cfg.NowFunc()
+			delta := now.Sub(last)
+			last = now
+			if delta >= e.cfg.SuspendJumpThresh {
+				e.handleSuspendDisconnect(partyID)
+				return
+			}
+		}
+	}
+}
+
+func (e *Engine) handleSuspendDisconnect(partyID string) {
+	e.mu.Lock()
+	if e.pc != nil {
+		_ = e.pc.Close()
+		e.pc = nil
+	}
+	if e.stopWatch != nil {
+		e.stopWatch()
+		e.stopWatch = nil
+	}
+	e.state.Connected = false
+	e.state.PartyID = ""
+	e.state.RejoinPartyID = partyID
+	e.mu.Unlock()
+
+	e.emit(VoiceEvent{
+		Type:    "rejoin_available",
+		PartyID: partyID,
+		Detail:  "suspend_resume_detected",
+	})
+}
+
+func (e *Engine) Leave(ctx context.Context) error {
+	e.mu.Lock()
+	partyID := e.state.PartyID
+	if e.stopWatch != nil {
+		e.stopWatch()
+		e.stopWatch = nil
+	}
+	if e.pc != nil {
+		_ = e.pc.Close()
+		e.pc = nil
+	}
+	e.state.Connected = false
+	e.state.PartyID = ""
+	e.state.RejoinPartyID = ""
+	e.state.Participants = []ParticipantState{}
+	e.mu.Unlock()
+
+	if partyID != "" && e.cfg.Signaler != nil {
+		_ = e.cfg.Signaler.LeaveSession(ctx, partyID)
+	}
+	e.emit(VoiceEvent{Type: "voice_disconnected", PartyID: partyID})
+	return nil
+}
+
+func (e *Engine) SetSelfMute(muted bool) {
+	e.mu.Lock()
+	e.state.SelfMuted = muted
+	e.mu.Unlock()
+}
+
+func (e *Engine) SetNoiseGate(db float64) {
+	e.mixer.SetNoiseGate(db)
+	e.mu.Lock()
+	e.state.NoiseGateDB = db
+	e.mu.Unlock()
+}
+
+func (e *Engine) SetParticipantVolume(accountID string, pct int) {
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 200 {
+		pct = 200
+	}
+	e.mixer.SetParticipantVolume(accountID, pct)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := range e.state.Participants {
+		if e.state.Participants[i].AccountID == accountID {
+			e.state.Participants[i].VolumePct = pct
+		}
+	}
+}
+
+func (e *Engine) SetParticipantMute(accountID string, muted bool) {
+	e.mixer.SetParticipantMute(accountID, muted)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := range e.state.Participants {
+		if e.state.Participants[i].AccountID == accountID {
+			e.state.Participants[i].Muted = muted
+		}
+	}
+}
+
+func (e *Engine) SetAudioMix(balance float64) error {
+	if balance < 0 {
+		balance = 0
+	}
+	if balance > 1 {
+		balance = 1
+	}
+	e.mu.Lock()
+	e.state.AudioMixBalance = balance
+	e.mu.Unlock()
+	return e.cfg.AudioBridge.SetGameVoiceMix(balance)
+}
+
+func (e *Engine) State() VoiceState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cp := e.state
+	cp.Participants = append([]ParticipantState(nil), e.state.Participants...)
+	return cp
+}
+
+func (e *Engine) Events() <-chan VoiceEvent { return e.events }
+
+func (e *Engine) Close() error {
+	_ = e.Leave(context.Background())
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.closed {
+		e.closed = true
+		close(e.events)
+	}
+	return nil
+}
+
+func (e *Engine) emit(ev VoiceEvent) {
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return
+	}
+	select {
+	case e.events <- ev:
+	default:
+	}
+}
+
+type stubSignaler struct{}
+
+func NewStubSignaler() Signaler { return stubSignaler{} }
+
+func (stubSignaler) ExchangeSDP(ctx context.Context, partyID string, offerSDP string) (string, error) {
+	return "", nil
+}
+
+func (stubSignaler) LeaveSession(ctx context.Context, partyID string) error { return nil }

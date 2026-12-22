@@ -9,7 +9,7 @@ build-spike:
 	cd daemon && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../bin/psn-spike ./cmd/psn-spike
 
 test-go:
-	cd daemon && go test -v -race ./...
+	cd daemon && go test -v -race -timeout 30s ./...
 
 test-py:
 	python3 -m unittest discover -s tests -p "test_*.py" -v

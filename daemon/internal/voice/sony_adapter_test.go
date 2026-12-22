@@ -1,0 +1,39 @@
+package voice_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/davidlockwood/ps5_chat/daemon/internal/voice"
+)
+
+func TestSonySDPAdapterAppliesOpusAndRoleOverrides(t *testing.T) {
+	rawSDP := strings.Join([]string{
+		"v=0",
+		"o=- 12345 2 IN IP4 127.0.0.1",
+		"s=-",
+		"t=0 0",
+		"m=audio 9 UDP/TLS/RTP/SAVPF 111",
+		"a=ice-ufrag:ufrag123",
+		"a=ice-pwd:pwd456789012345678901234",
+		"a=setup:actpass",
+		"a=rtpmap:111 opus/48000/2",
+		"a=fmtp:111 minptime=10;useinbandfec=1",
+		"",
+	}, "\r\n")
+
+	adapted := voice.AdaptSonySDP(rawSDP, voice.SonySDPConfig{
+		PreferActiveDTLS: true,
+		MaxAverageBitrate: 64000,
+	})
+
+	if !strings.Contains(adapted, "a=ice-ufrag:ufrag123") || !strings.Contains(adapted, "a=ice-pwd:pwd456789012345678901234") {
+		t.Fatalf("ICE credentials were corrupted:\n%s", adapted)
+	}
+	if !strings.Contains(adapted, "a=setup:active") {
+		t.Fatalf("expected DTLS role override to a=setup:active:\n%s", adapted)
+	}
+	if !strings.Contains(adapted, "maxaveragebitrate=64000") {
+		t.Fatalf("expected Opus maxaveragebitrate override:\n%s", adapted)
+	}
+}
