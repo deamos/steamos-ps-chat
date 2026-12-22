@@ -77,6 +77,18 @@ func main() {
 		_ = fs.Parse(os.Args[2:])
 		err := cc.SendMessage(ctx, *group, *text)
 		printResult(map[string]string{"sent": *text}, err)
+	case "raw":
+		fs := flag.NewFlagSet("raw", flag.ExitOnError)
+		method := fs.String("method", "GET", "HTTP method")
+		path := fs.String("path", "", "API path under m.np.playstation.com")
+		body := fs.String("body", "", "optional JSON body")
+		_ = fs.Parse(os.Args[2:])
+		status, respBody, err := sc.RawRequest(ctx, *method, *path, *body)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "raw error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("HTTP %d\n%s\n", status, respBody)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n", os.Args[1])
 		os.Exit(2)

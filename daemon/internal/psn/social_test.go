@@ -39,14 +39,25 @@ func TestListOnlineFriendsAndOpenParties(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/userProfile/v1/internal/users/me/friends":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"friends": []map[string]any{
-					{"accountId": "1", "onlineId": "Idle_User", "onlineStatus": "online", "inParty": false},
-					{"accountId": "2", "onlineId": "Gamer_PS5", "onlineStatus": "online", "gameTitle": "Helldivers 2", "inParty": false},
-					{"accountId": "3", "onlineId": "Party_Host", "onlineStatus": "online", "gameTitle": "Apex Legends", "inParty": true, "partyId": "p-open-1"},
-					{"accountId": "4", "onlineId": "Offline_Guy", "onlineStatus": "offline"},
+				"friends": []string{"1", "2", "4"},
+			})
+		case "/api/userProfile/v1/internal/users/profiles":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"profiles": []map[string]any{
+					{"onlineId": "Idle_User"},
+					{"onlineId": "Gamer_PS5"},
+					{"onlineId": "Offline_Guy"},
 				},
 			})
-		case "/api/sessionManager/v1/partySessions":
+		case "/api/userProfile/v1/internal/users/basicPresences":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"basicPresences": []map[string]any{
+					{"accountId": "1", "availability": "availableToPlay", "primaryPlatformInfo": map[string]any{"onlineStatus": "online"}},
+					{"accountId": "2", "availability": "availableToPlay", "primaryPlatformInfo": map[string]any{"onlineStatus": "online"}, "gameTitleInfoList": []map[string]any{{"titleName": "Helldivers 2"}}},
+					{"accountId": "4", "availability": "unavailable", "primaryPlatformInfo": map[string]any{"onlineStatus": "offline"}},
+				},
+			})
+		case "/api/sessionManager/v2/partySessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"partySessions": []map[string]any{
 					{
@@ -60,7 +71,7 @@ func TestListOnlineFriendsAndOpenParties(t *testing.T) {
 					},
 				},
 			})
-		case "/api/sessionManager/v1/users/me/partySessionInvitations":
+		case "/api/sessionManager/v2/users/me/partySessionInvitations":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"invitations": []map[string]any{
 					{
@@ -84,10 +95,10 @@ func TestListOnlineFriendsAndOpenParties(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListOnlineFriends: %v", err)
 	}
-	if len(friends) != 3 {
-		t.Fatalf("len(friends) = %d, want 3 online friends", len(friends))
+	if len(friends) != 2 {
+		t.Fatalf("len(friends) = %d, want 2 online friends", len(friends))
 	}
-	if friends[0].OnlineID != "Party_Host" || friends[1].OnlineID != "Gamer_PS5" || friends[2].OnlineID != "Idle_User" {
+	if friends[0].OnlineID != "Gamer_PS5" || friends[1].OnlineID != "Idle_User" {
 		t.Fatalf("unexpected friend sort order: %+v", friends)
 	}
 

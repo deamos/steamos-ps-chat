@@ -15,9 +15,11 @@ import (
 // Centralized PSN mobile endpoints so Phase 0 live-capture adjustments stay in one place.
 const (
 	epFriendsList     = "/api/userProfile/v1/internal/users/me/friends"
+	epProfilesBatch   = "/api/userProfile/v1/internal/users/profiles"
+	epPresencesBatch  = "/api/userProfile/v1/internal/users/basicPresences"
 	epPresenceWrite   = "/api/userProfile/v1/internal/users/me/availability"
-	epPartySessions   = "/api/sessionManager/v1/partySessions"
-	epPartyInvites    = "/api/sessionManager/v1/users/me/partySessionInvitations"
+	epPartySessions   = "/api/sessionManager/v2/partySessions"
+	epPartyInvites    = "/api/sessionManager/v2/users/me/partySessionInvitations"
 )
 
 type SocialClient struct {
@@ -80,20 +82,131 @@ func (s *SocialClient) authedJSON(ctx context.Context, method, path string, body
 	return resp.StatusCode, nil
 }
 
-func (s *SocialClient) ListOnlineFriends(ctx context.Context) ([]Friend, error) {
-	var resp struct {
-		Friends []Friend `json:"friends"`
+func (s *SocialClient) RawRequest(ctx context.Context, method, path, body string) (int, string, error) {
+	tok, err := s.auth.AccessToken(ctx)
+	if err != nil {
+		return 0, "", err
 	}
-	if _, err := s.authedJSON(ctx, http.MethodGet, epFriendsList, nil, &resp); err != nil {
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, s.baseURL+path, reader)
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := s.http.Do(ctx, req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	return resp.StatusCode, string(raw), nil
+}
+
+func (s *SocialClient) ListOnlineFriends(ctx context.Context) ([]Friend, error) {
+	var idResp struct {
+		Friends []string `json:"friends"`
+	}
+	if _, err := s.authedJSON(ctx, http.MethodGet, epFriendsList+"?limit=100", nil, &idResp); err != nil {
 		return nil, err
 	}
+	if len(idResp.Friends) == 0 {
+		return []Friend{}, nil
+	}
 
-	online := make([]Friend, 0, len(resp.Friends))
-	for _, f := range resp.Friends {
-		if f.OnlineStatus == StatusOnline || f.OnlineStatus == StatusBusy {
-			online = append(online, f)
+	// Batch-fetch profiles and presences in chunks of 50 (Sony's live schema).
+	var online []Friend
+	for start := 0; start < len(idResp.Friends); start += 50 {
+		end := start + 50
+		if end > len(idResp.Friends) {
+			end = len(idResp.Friends)
+		}
+		chunk := idResp.Friends[start:end]
+		joined := strings.Join(chunk, ",")
+
+		var profResp struct {
+			Profiles []struct {
+				OnlineID string `json:"onlineId"`
+				Avatars  []struct {
+					Size string `json:"size"`
+					URL  string `json:"url"`
+				} `json:"avatars"`
+			} `json:"profiles"`
+		}
+		if _, err := s.authedJSON(ctx, http.MethodGet, epProfilesBatch+"?accountIds="+joined, nil, &profResp); err != nil {
+			return nil, err
+		}
+
+		var presResp struct {
+			BasicPresences []struct {
+				AccountID           string `json:"accountId"`
+				Availability        string `json:"availability"`
+				PrimaryPlatformInfo struct {
+					OnlineStatus string `json:"onlineStatus"`
+					Platform     string `json:"platform"`
+				} `json:"primaryPlatformInfo"`
+				GameTitleInfoList []struct {
+					TitleName string `json:"titleName"`
+				} `json:"gameTitleInfoList"`
+			} `json:"basicPresences"`
+		}
+		if _, err := s.authedJSON(ctx, http.MethodGet, epPresencesBatch+"?accountIds="+joined+"&type=primary", nil, &presResp); err != nil {
+			return nil, err
+		}
+
+		presByID := make(map[string]struct {
+			status OnlineStatus
+			game   string
+		}, len(presResp.BasicPresences))
+		for _, p := range presResp.BasicPresences {
+			st := StatusOffline
+			if p.PrimaryPlatformInfo.OnlineStatus == "online" || p.Availability == "availableToPlay" {
+				st = StatusOnline
+			} else if p.PrimaryPlatformInfo.OnlineStatus == "busy" {
+				st = StatusBusy
+			}
+			game := ""
+			if len(p.GameTitleInfoList) > 0 {
+				game = p.GameTitleInfoList[0].TitleName
+			}
+			presByID[p.AccountID] = struct {
+				status OnlineStatus
+				game   string
+			}{status: st, game: game}
+		}
+
+		for i, accID := range chunk {
+			pres, ok := presByID[accID]
+			if !ok || (pres.status != StatusOnline && pres.status != StatusBusy) {
+				continue
+			}
+			onlineID := accID
+			avatar := ""
+			if i < len(profResp.Profiles) {
+				if profResp.Profiles[i].OnlineID != "" {
+					onlineID = profResp.Profiles[i].OnlineID
+				}
+				for _, av := range profResp.Profiles[i].Avatars {
+					if av.Size == "m" || avatar == "" {
+						avatar = av.URL
+					}
+				}
+			}
+			online = append(online, Friend{
+				AccountID:    accID,
+				OnlineID:     onlineID,
+				AvatarURL:    avatar,
+				OnlineStatus: pres.status,
+				GameTitle:    pres.game,
+			})
 		}
 	}
+
 	sort.SliceStable(online, func(i, j int) bool {
 		return friendRank(online[i]) < friendRank(online[j])
 	})

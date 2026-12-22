@@ -83,12 +83,53 @@ func (c *ChatClient) authedJSON(ctx context.Context, method, path string, body a
 
 func (c *ChatClient) ListThreads(ctx context.Context) ([]ChatThread, error) {
 	var resp struct {
-		Groups []ChatThread `json:"groups"`
+		Groups []struct {
+			GroupID           string `json:"groupId"`
+			ModifiedTimestamp string `json:"modifiedTimestamp"`
+			GroupName         struct {
+				Value string `json:"value"`
+			} `json:"groupName"`
+			Members []struct {
+				AccountID string `json:"accountId"`
+				OnlineID  string `json:"onlineId"`
+			} `json:"members"`
+			MainThread struct {
+				ExistsUnreadMessage bool `json:"existsUnreadMessage"`
+				LatestMessage       struct {
+					MessageType int    `json:"messageType"`
+					Body        string `json:"body"`
+				} `json:"latestMessage"`
+			} `json:"mainThread"`
+			PartySessions []any `json:"partySessions"`
+		} `json:"groups"`
 	}
-	if err := c.authedJSON(ctx, http.MethodGet, epLoungeGroups+"?includeFields=groupName,members,lastMessage&limit=50", nil, &resp); err != nil {
+	path := epLoungeGroups + "?includeFields=groupName,groupIcon,members,mainThread,joinedTimestamp,modifiedTimestamp,isFavorite,existsNewArrival,partySessions&limit=50"
+	if err := c.authedJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
 		return nil, err
 	}
-	return resp.Groups, nil
+	threads := make([]ChatThread, 0, len(resp.Groups))
+	for _, g := range resp.Groups {
+		members := make([]string, 0, len(g.Members))
+		for _, m := range g.Members {
+			if m.OnlineID != "" {
+				members = append(members, m.OnlineID)
+			}
+		}
+		unread := 0
+		if g.MainThread.ExistsUnreadMessage {
+			unread = 1
+		}
+		threads = append(threads, ChatThread{
+			GroupID:      g.GroupID,
+			GroupName:    g.GroupName.Value,
+			Members:      members,
+			LastMessage:  NormalizeMessageBody(g.MainThread.LatestMessage.MessageType, g.MainThread.LatestMessage.Body),
+			LastModified: g.ModifiedTimestamp,
+			UnreadCount:  unread,
+			HasVoice:     len(g.PartySessions) > 0,
+		})
+	}
+	return threads, nil
 }
 
 func (c *ChatClient) GetMessages(ctx context.Context, groupID, cursor string, limit int) (MessagePage, error) {
@@ -101,17 +142,39 @@ func (c *ChatClient) GetMessages(ctx context.Context, groupID, cursor string, li
 	}
 	path := fmt.Sprintf("%s/%s/threads/%s/messages?%s", epLoungeGroups, url.PathEscape(groupID), url.PathEscape(groupID), q.Encode())
 	var resp struct {
-		Messages []ChatMessage `json:"messages"`
-		Next     string        `json:"next"`
+		Messages []struct {
+			UID          string `json:"messageUid"`
+			SenderOnline string `json:"senderOnlineId"`
+			Sender       struct {
+				AccountID string `json:"accountId"`
+				OnlineID  string `json:"onlineId"`
+			} `json:"sender"`
+			MessageType int    `json:"messageType"`
+			Body        string `json:"body"`
+			CreatedAt   string `json:"createdTimestamp"`
+		} `json:"messages"`
+		Next string `json:"next"`
 	}
 	if err := c.authedJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
 		return MessagePage{}, err
 	}
-	for i := range resp.Messages {
-		resp.Messages[i].Body = NormalizeMessageBody(resp.Messages[i].MessageType, resp.Messages[i].Body)
+	msgs := make([]ChatMessage, 0, len(resp.Messages))
+	for _, m := range resp.Messages {
+		onlineID := m.Sender.OnlineID
+		if onlineID == "" {
+			onlineID = m.SenderOnline
+		}
+		msgs = append(msgs, ChatMessage{
+			UID:          m.UID,
+			SenderID:     m.Sender.AccountID,
+			SenderOnline: onlineID,
+			MessageType:  m.MessageType,
+			Body:         NormalizeMessageBody(m.MessageType, m.Body),
+			CreatedAt:    m.CreatedAt,
+		})
 	}
 	return MessagePage{
-		Messages:   resp.Messages,
+		Messages:   msgs,
 		NextCursor: resp.Next,
 	}, nil
 }

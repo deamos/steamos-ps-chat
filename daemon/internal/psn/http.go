@@ -60,6 +60,9 @@ func (c *HTTPClient) Do(ctx context.Context, req *http.Request) (*http.Response,
 		if cloned.Header.Get("User-Agent") == "" && c.UserAgent != "" {
 			cloned.Header.Set("User-Agent", c.UserAgent)
 		}
+		if cloned.Header.Get("Accept-Language") == "" {
+			cloned.Header.Set("Accept-Language", "en-US")
+		}
 		if bodyBytes != nil {
 			cloned.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 			cloned.ContentLength = int64(len(bodyBytes))
