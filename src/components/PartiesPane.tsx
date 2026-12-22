@@ -5,6 +5,7 @@ import type { Friend, PartyInvite, PartySummary } from "../types";
 
 interface PartiesPaneProps {
   myOnlineId?: string;
+  activeParty?: PartySummary;
   openParties: PartySummary[];
   pendingInvites: PartyInvite[];
   friends: Friend[];
@@ -13,6 +14,7 @@ interface PartiesPaneProps {
 
 export const PartiesPane: React.FC<PartiesPaneProps> = ({
   myOnlineId,
+  activeParty,
   openParties,
   pendingInvites,
   friends,
@@ -56,6 +58,27 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
 
   return (
     <div style={{ width: "100%", boxSizing: "border-box" }}>
+      {activeParty && (
+        <PanelSection title="Current Party">
+          <PanelSectionRow>
+            <div style={{ fontSize: "13px", fontWeight: 600 }}>
+              {activeParty.partyName || "PlayStation Party"}
+            </div>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              onClick={async () => {
+                await api.leaveParty();
+                onRefresh();
+              }}
+            >
+              Leave Party
+            </ButtonItem>
+          </PanelSectionRow>
+        </PanelSection>
+      )}
+
       {pendingInvites.length > 0 && (
         <PanelSection title={`Pending Invites (${pendingInvites.length})`}>
           {pendingInvites.map((inv) => (

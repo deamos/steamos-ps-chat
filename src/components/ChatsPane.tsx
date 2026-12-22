@@ -1,7 +1,8 @@
-import { ButtonItem, Focusable, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
+import { ButtonItem, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { ChatMessage, ChatThread, Friend, SelfProfile } from "../types";
+import { FocusItem } from "./FocusItem";
 
 interface ChatsPaneProps {
   me?: SelfProfile;
@@ -143,20 +144,21 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
 
             return (
               <PanelSectionRow key={t.groupId}>
-                <Focusable
+                <FocusItem
                   onActivate={() => setSelectedGroupId(t.groupId)}
-                  onClick={() => setSelectedGroupId(t.groupId)}
                   style={{
                     display: "flex",
                     alignItems: "center",
                     gap: "8px",
                     width: "100%",
-                    padding: "6px",
-                    borderRadius: "6px",
-                    background: "rgba(255,255,255,0.05)",
+                    padding: "8px",
+                    marginBottom: "6px",
+                    borderRadius: "8px",
+                    background: "rgba(255,255,255,0.06)",
                     cursor: "pointer",
                     boxSizing: "border-box",
                   }}
+                  focusedStyle={{ background: "rgba(0,112,209,0.35)" }}
                 >
                   <AvatarBadge name={primaryName} url={avatarUrl} size={30} />
                   <div style={{ minWidth: 0, flex: 1 }}>
@@ -186,7 +188,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
                       </div>
                     )}
                   </div>
-                </Focusable>
+                </FocusItem>
               </PanelSectionRow>
             );
           })
@@ -236,11 +238,9 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
           {messages.map((m) => {
             const senderAvatar = avatarByOnlineId.get((m.senderOnlineId || "").toLowerCase());
             return (
-              <Focusable
+              <FocusItem
                 key={m.messageUid}
-                onFocus={(e: React.FocusEvent<HTMLDivElement>) => {
-                  e.currentTarget.scrollIntoView({ block: "nearest" });
-                }}
+                scrollIntoViewOnFocus
                 style={{
                   display: "flex",
                   alignItems: "flex-start",
@@ -250,6 +250,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
                   padding: "6px 8px",
                   wordBreak: "break-word",
                 }}
+                focusedStyle={{ background: "rgba(0,112,209,0.28)" }}
               >
                 <AvatarBadge name={m.senderOnlineId || "?"} url={senderAvatar} size={22} />
                 <div style={{ minWidth: 0, flex: 1 }}>
@@ -258,7 +259,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
                   </div>
                   <div>{m.body}</div>
                 </div>
-              </Focusable>
+              </FocusItem>
             );
           })}
           <div ref={bottomRef} />

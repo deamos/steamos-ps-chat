@@ -95,16 +95,24 @@ func (s *SonyRTCSignaler) doJSON(ctx context.Context, method, path string, extra
 // brief 404 sync window), and returns Sony's WebRTC Offer SDP.
 func (s *SonyRTCSignaler) FetchOffer(ctx context.Context, partyID string) (string, error) {
 	var partyResp struct {
+		V2PartySessions []struct {
+			SessionID string           `json:"sessionId"`
+			Bridges   []SonyBridgeInfo `json:"bridges"`
+		} `json:"v2PartySessions"`
 		Bridges []SonyBridgeInfo `json:"bridges"`
 	}
-	partyPath := fmt.Sprintf("%s/%s?fields=bridges,members", epSessionV2, url.PathEscape(partyID))
-	if _, err := s.doJSON(ctx, http.MethodGet, partyPath, nil, nil, &partyResp); err != nil {
+	partyHeaders := map[string]string{"X-PSN-SESSION-MANAGER-SESSION-IDS": partyID}
+	if _, err := s.doJSON(ctx, http.MethodGet, epSessionV2+"?view=v3", partyHeaders, nil, &partyResp); err != nil {
 		return "", err
 	}
-	if len(partyResp.Bridges) == 0 || partyResp.Bridges[0].BridgeID == "" {
+	bridges := partyResp.Bridges
+	if len(bridges) == 0 && len(partyResp.V2PartySessions) > 0 {
+		bridges = partyResp.V2PartySessions[0].Bridges
+	}
+	if len(bridges) == 0 || bridges[0].BridgeID == "" {
 		return "", fmt.Errorf("sony rtc: party %s has no active voice bridge", partyID)
 	}
-	bridge := partyResp.Bridges[0]
+	bridge := bridges[0]
 
 	peerPath := fmt.Sprintf("%s/%s/peers?allow_duid_duplication=false&g=2", epRTCBridge, url.PathEscape(bridge.BridgeID))
 	rtcHeaders := map[string]string{}

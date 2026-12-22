@@ -3,7 +3,9 @@ package audio
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -35,10 +37,32 @@ type PipeWireBridge struct {
 	micAGCLocked bool
 }
 
+func detectPulseEnv() []string {
+	env := os.Environ()
+	if os.Getenv("PULSE_SERVER") != "" && os.Getenv("XDG_RUNTIME_DIR") != "" {
+		return env
+	}
+	// Decky Loader runs as root on SteamOS while PipeWire runs under the deck user (/run/user/1000).
+	candidates := []string{"/run/user/1000"}
+	if matches, err := filepath.Glob("/run/user/*"); err == nil {
+		candidates = append(candidates, matches...)
+	}
+	for _, dir := range candidates {
+		sock := filepath.Join(dir, "pulse", "native")
+		if _, err := os.Stat(sock); err == nil {
+			env = append(env, "XDG_RUNTIME_DIR="+dir, "PULSE_SERVER=unix:"+sock)
+			return env
+		}
+	}
+	return env
+}
+
 func NewPipeWireBridge(runner CommandRunner) *PipeWireBridge {
 	if runner == nil {
 		runner = func(ctx context.Context, name string, args ...string) (string, error) {
-			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+			cmd := exec.CommandContext(ctx, name, args...)
+			cmd.Env = detectPulseEnv()
+			out, err := cmd.CombinedOutput()
 			return string(out), err
 		}
 	}

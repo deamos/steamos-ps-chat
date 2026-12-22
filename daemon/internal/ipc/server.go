@@ -32,6 +32,7 @@ type AppState struct {
 	Authenticated         bool               `json:"authenticated"`
 	SettingsFilePath      string             `json:"settingsFilePath,omitempty"`
 	Me                    *psn.SelfProfile   `json:"me,omitempty"`
+	ActiveParty           *psn.PartySummary  `json:"activeParty,omitempty"`
 	OnlineStatus          psn.OnlineStatus   `json:"onlineStatus"`
 	PresenceWriteDegraded bool               `json:"presenceWriteDegraded"`
 	Friends               []psn.Friend       `json:"friends"`
@@ -47,6 +48,7 @@ type Server struct {
 	mu                    sync.RWMutex
 	onlineStatus          psn.OnlineStatus
 	presenceWriteDegraded bool
+	activeParty           *psn.PartySummary
 	qrServer              *authweb.Server
 
 	wsMu      sync.Mutex
@@ -171,6 +173,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	st := AppState{
 		Authenticated:         s.deps.Auth != nil && s.deps.Auth.IsAuthenticated(),
+		ActiveParty:           s.activeParty,
 		OnlineStatus:          s.onlineStatus,
 		PresenceWriteDegraded: s.presenceWriteDegraded,
 		Friends:               []psn.Friend{},
@@ -263,6 +266,9 @@ func (s *Server) handleNPSSO(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	s.Close()
+	s.mu.Lock()
+	s.activeParty = nil
+	s.mu.Unlock()
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Leave(r.Context())
 	}
@@ -316,6 +322,9 @@ func (s *Server) handleCreateParty(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
+	s.mu.Lock()
+	s.activeParty = &party
+	s.mu.Unlock()
 	// Auto-join voice session on newly created party (non-fatal if rtcBridge is not yet active).
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Join(r.Context(), party.ID)
@@ -330,6 +339,9 @@ func (s *Server) handleJoinParty(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
+	s.mu.Lock()
+	s.activeParty = &party
+	s.mu.Unlock()
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Join(r.Context(), party.ID)
 	}
@@ -337,9 +349,17 @@ func (s *Server) handleJoinParty(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLeaveParty(w http.ResponseWriter, r *http.Request) {
-	var partyID string
+	s.mu.Lock()
+	partyID := ""
+	if s.activeParty != nil {
+		partyID = s.activeParty.ID
+		s.activeParty = nil
+	}
+	s.mu.Unlock()
 	if s.deps.Voice != nil {
-		partyID = s.deps.Voice.State().PartyID
+		if partyID == "" {
+			partyID = s.deps.Voice.State().PartyID
+		}
 		_ = s.deps.Voice.Leave(r.Context())
 	}
 	if partyID != "" {

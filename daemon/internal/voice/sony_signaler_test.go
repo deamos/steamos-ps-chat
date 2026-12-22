@@ -20,10 +20,15 @@ func TestSonyRTCSignalerOfferAnswerAndLeaveFlow(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/sessionManager/v2/partySessions/p-123":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sessionManager/v2/partySessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"bridges": []map[string]any{
-					{"bridgeId": "br-99", "bridgeToken": "tok-abc"},
+				"v2PartySessions": []map[string]any{
+					{
+						"sessionId": "p-123",
+						"bridges": []map[string]any{
+							{"bridgeId": "br-99", "bridgeToken": "tok-abc"},
+						},
+					},
 				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/rtcBridge/v1/bridges/br-99/peers":

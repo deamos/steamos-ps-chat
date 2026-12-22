@@ -100,6 +100,7 @@ export interface AppState {
   authenticated: boolean;
   settingsFilePath?: string;
   me?: SelfProfile;
+  activeParty?: PartySummary;
   onlineStatus: OnlineStatus;
   presenceWriteDegraded: boolean;
   friends: Friend[];

@@ -2,6 +2,7 @@ import { Focusable, PanelSection, PanelSectionRow } from "@decky/ui";
 import React from "react";
 import { api } from "../api/client";
 import type { Friend } from "../types";
+import { FocusItem } from "./FocusItem";
 
 interface FriendsPaneProps {
   friends: Friend[];
@@ -106,29 +107,25 @@ export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, o
                 </div>
               </div>
 
-              <div style={{ display: "flex", gap: "4px", flexShrink: 0 }}>
-                <Focusable
+              <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                <FocusItem
                   onActivate={() => onOpenChat(f)}
-                  onClick={() => onOpenChat(f)}
                   style={{
-                    background: "rgba(255,255,255,0.1)",
+                    background: "rgba(255,255,255,0.12)",
                     color: "#fff",
                     borderRadius: "6px",
-                    padding: "4px 8px",
+                    padding: "5px 9px",
                     fontSize: "10px",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
+                  focusedStyle={{ background: "#0070d1" }}
                 >
                   Msg
-                </Focusable>
+                </FocusItem>
                 {f.inParty && f.partyId && (
-                  <Focusable
+                  <FocusItem
                     onActivate={async () => {
-                      await api.joinParty(f.partyId!);
-                      onRefresh();
-                    }}
-                    onClick={async () => {
                       await api.joinParty(f.partyId!);
                       onRefresh();
                     }}
@@ -136,14 +133,15 @@ export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, o
                       background: "#0070d1",
                       color: "#fff",
                       borderRadius: "6px",
-                      padding: "4px 8px",
+                      padding: "5px 9px",
                       fontSize: "10px",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
+                    focusedStyle={{ background: "#1b8bf0" }}
                   >
                     Join
-                  </Focusable>
+                  </FocusItem>
                 )}
               </div>
             </Focusable>

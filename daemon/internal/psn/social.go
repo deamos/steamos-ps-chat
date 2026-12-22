@@ -153,7 +153,7 @@ func NewSocialClient(auth *AuthManager, httpClient *HTTPClient, baseURL string) 
 	}
 }
 
-func (s *SocialClient) authedJSON(ctx context.Context, method, path string, body any, out any) (int, error) {
+func (s *SocialClient) authedJSONWithHeaders(ctx context.Context, method, path string, extraHeaders map[string]string, body any, out any) (int, error) {
 	tok, err := s.auth.AccessToken(ctx)
 	if err != nil {
 		return 0, err
@@ -171,6 +171,9 @@ func (s *SocialClient) authedJSON(ctx context.Context, method, path string, body
 		return 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -191,6 +194,10 @@ func (s *SocialClient) authedJSON(ctx context.Context, method, path string, body
 		}
 	}
 	return resp.StatusCode, nil
+}
+
+func (s *SocialClient) authedJSON(ctx context.Context, method, path string, body any, out any) (int, error) {
+	return s.authedJSONWithHeaders(ctx, method, path, nil, body, out)
 }
 
 func (s *SocialClient) RawRequest(ctx context.Context, method, path, body string) (int, string, error) {
@@ -415,28 +422,35 @@ func (s *SocialClient) fetchPartyDetail(ctx context.Context, sessionID, fallback
 		return out
 	}
 	var detail struct {
-		SessionName string `json:"sessionName"`
-		MaxMembers  int    `json:"maxMembers"`
-		Members     struct {
-			Players []struct {
+		V2PartySessions []struct {
+			SessionID   string `json:"sessionId"`
+			SessionName string `json:"sessionName"`
+			MaxMembers  int    `json:"maxMembers"`
+			Members     []struct {
 				AccountID string `json:"accountId"`
 				OnlineID  string `json:"onlineId"`
-			} `json:"players"`
-		} `json:"members"`
+			} `json:"members"`
+		} `json:"v2PartySessions"`
 	}
-	path := fmt.Sprintf("%s/%s?fields=sessionName,maxMembers,members", epPartySessions, url.PathEscape(sessionID))
-	if _, err := s.authedJSON(ctx, http.MethodGet, path, nil, &detail); err == nil {
-		if detail.SessionName != "" {
-			out.Name = detail.SessionName
-		}
-		if detail.MaxMembers > 0 {
-			out.MaxMembers = detail.MaxMembers
-		}
-		for _, p := range detail.Members.Players {
-			out.Members = append(out.Members, PartyMember{
-				AccountID: p.AccountID,
-				OnlineID:  p.OnlineID,
-			})
+	headers := map[string]string{"X-PSN-SESSION-MANAGER-SESSION-IDS": sessionID}
+	if _, err := s.authedJSONWithHeaders(ctx, http.MethodGet, epPartySessions+"?view=v3", headers, nil, &detail); err == nil {
+		for _, p := range detail.V2PartySessions {
+			if p.SessionID != "" && p.SessionID != sessionID {
+				continue
+			}
+			if p.SessionName != "" {
+				out.Name = p.SessionName
+			}
+			if p.MaxMembers > 0 {
+				out.MaxMembers = p.MaxMembers
+			}
+			for _, m := range p.Members {
+				out.Members = append(out.Members, PartyMember{
+					AccountID: m.AccountID,
+					OnlineID:  m.OnlineID,
+				})
+			}
+			break
 		}
 	}
 	return out
@@ -549,11 +563,11 @@ func (s *SocialClient) CreateParty(ctx context.Context, name string, open bool, 
 func (s *SocialClient) JoinParty(ctx context.Context, partyID string) (PartySummary, error) {
 	path := fmt.Sprintf("%s/%s/members", epPartySessions, url.PathEscape(partyID))
 	joinBody := map[string]any{
-		"players": []map[string]any{
+		"members": []map[string]any{
 			{
 				"accountId":          "me",
 				"platform":           "me",
-				"voiceChatActivated": true,
+				"voiceChatActivated": false,
 				"customData4":        defaultMemberCustomData4(),
 				"pushContexts":       []map[string]string{{"contextId": uuid.NewString()}},
 			},
@@ -561,14 +575,9 @@ func (s *SocialClient) JoinParty(ctx context.Context, partyID string) (PartySumm
 	}
 	code, err := s.authedJSON(ctx, http.MethodPost, path, joinBody, nil)
 	if err != nil {
-		// If already a member (e.g. creator re-entering voice), activate voice via PATCH.
+		// If already a member (e.g. creator), return hydrated party detail cleanly.
 		if code == http.StatusConflict || code == http.StatusBadRequest || code == http.StatusForbidden {
-			patchPath := fmt.Sprintf("%s/%s/members/me", epPartySessions, url.PathEscape(partyID))
-			if _, patchErr := s.authedJSON(ctx, http.MethodPatch, patchPath, map[string]any{
-				"voiceChatActivated": true,
-			}, nil); patchErr == nil {
-				return s.fetchPartyDetail(ctx, partyID, ""), nil
-			}
+			return s.fetchPartyDetail(ctx, partyID, ""), nil
 		}
 		return PartySummary{}, err
 	}

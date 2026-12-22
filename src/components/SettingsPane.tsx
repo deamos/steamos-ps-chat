@@ -27,16 +27,22 @@ export const SettingsPane: React.FC<SettingsPaneProps> = ({ onSignedOut }) => {
     });
   }, []);
 
-  const inputOptions = devices
-    .filter((d) => d.kind === "input")
-    .map((d) => ({
-      data: d.id,
-      label: d.echoCancel ? `${d.name} (SteamOS Echo-Cancel)` : d.name,
-    }));
+  const inputOptions =
+    devices.filter((d) => d.kind === "input").length > 0
+      ? devices
+          .filter((d) => d.kind === "input")
+          .map((d) => ({
+            data: d.id,
+            label: d.echoCancel ? `${d.name} (Echo-Cancel)` : d.name,
+          }))
+      : [{ data: "default", label: "PipeWire Default Input" }];
 
-  const outputOptions = devices
-    .filter((d) => d.kind === "output")
-    .map((d) => ({ data: d.id, label: d.name }));
+  const outputOptions =
+    devices.filter((d) => d.kind === "output").length > 0
+      ? devices
+          .filter((d) => d.kind === "output")
+          .map((d) => ({ data: d.id, label: d.name }))
+      : [{ data: "default", label: "PipeWire Default Output" }];
 
   return (
     <PanelSection title="Settings">

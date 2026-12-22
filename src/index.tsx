@@ -6,6 +6,7 @@ import { ActiveVoiceBanner } from "./components/ActiveVoiceBanner";
 import { AuthView } from "./components/AuthView";
 import { ChatsPane } from "./components/ChatsPane";
 import { FriendsPane } from "./components/FriendsPane";
+import { FocusItem } from "./components/FocusItem";
 import { HeaderBar } from "./components/HeaderBar";
 import { PartiesPane } from "./components/PartiesPane";
 import { SettingsPane } from "./components/SettingsPane";
@@ -97,10 +98,9 @@ const Content: React.FC = () => {
         {TABS.map((t) => {
           const active = tab === t.id;
           return (
-            <Focusable
+            <FocusItem
               key={t.id}
               onActivate={() => setTab(t.id)}
-              onClick={() => setTab(t.id)}
               style={{
                 textAlign: "center",
                 padding: "6px 2px",
@@ -116,7 +116,7 @@ const Content: React.FC = () => {
               }}
             >
               {t.label}
-            </Focusable>
+            </FocusItem>
           );
         })}
       </Focusable>
@@ -131,6 +131,7 @@ const Content: React.FC = () => {
           />
           <PartiesPane
             myOnlineId={state.me?.onlineId}
+            activeParty={state.activeParty}
             openParties={state.openParties}
             pendingInvites={state.pendingInvites}
             friends={state.friends}

@@ -27,6 +27,13 @@ export function normalizeAppState(raw: Partial<AppState> | null | undefined): Ap
     authenticated: Boolean(raw.authenticated),
     settingsFilePath: raw.settingsFilePath,
     me: raw.me && typeof raw.me === "object" ? raw.me : undefined,
+    activeParty:
+      raw.activeParty && typeof raw.activeParty === "object"
+        ? {
+            ...raw.activeParty,
+            members: Array.isArray(raw.activeParty.members) ? raw.activeParty.members : [],
+          }
+        : undefined,
     onlineStatus: raw.onlineStatus ?? base.onlineStatus,
     presenceWriteDegraded: Boolean(raw.presenceWriteDegraded),
     friends: Array.isArray(raw.friends) ? raw.friends : [],
