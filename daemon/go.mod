@@ -3,12 +3,13 @@ module github.com/davidlockwood/ps5_chat/daemon
 go 1.24.0
 
 require (
+	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
+	github.com/pion/opus v0.2.0
 	github.com/pion/webrtc/v4 v4.2.30
 )
 
 require (
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/pion/datachannel v1.6.4 // indirect
 	github.com/pion/dtls/v3 v3.1.16 // indirect
 	github.com/pion/ice/v4 v4.4.10 // indirect

@@ -191,3 +191,19 @@ func (p *PipeWireBridge) SetMicAGCLock(locked bool) error {
 	p.micAGCLocked = locked
 	return nil
 }
+
+func (p *PipeWireBridge) SelectedInput() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.inputID
+}
+
+func (p *PipeWireBridge) SelectedOutput() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.outputID
+}
+
+func (p *PipeWireBridge) PulseEnv() []string {
+	return detectPulseEnv()
+}

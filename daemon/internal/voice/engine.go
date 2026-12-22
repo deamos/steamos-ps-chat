@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -76,17 +77,97 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		return fmt.Errorf("voice: create peer connection: %w", err)
 	}
 
-	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{
-		Direction: webrtc.RTPTransceiverDirectionSendrecv,
-	}); err != nil {
+	localTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{
+			MimeType:  webrtc.MimeTypeOpus,
+			ClockRate: 48000,
+			Channels:  1,
+		},
+		"audio",
+		"ps5-chat-mic",
+	)
+	if err != nil {
 		_ = pc.Close()
 		e.mu.Unlock()
-		return fmt.Errorf("voice: add audio transceiver: %w", err)
+		return fmt.Errorf("voice: create local audio track: %w", err)
+	}
+	if _, err := pc.AddTrack(localTrack); err != nil {
+		_ = pc.Close()
+		e.mu.Unlock()
+		return fmt.Errorf("voice: add local audio track: %w", err)
 	}
 
+	watchCtx, cancel := context.WithCancel(context.Background())
+
+	var inputDev, outputDev string
+	var pulseEnv []string
+	if pw, ok := e.cfg.AudioBridge.(*audio.PipeWireBridge); ok {
+		inputDev = pw.SelectedInput()
+		outputDev = pw.SelectedOutput()
+		pulseEnv = pw.PulseEnv()
+	}
+
+	pc.OnTrack(func(remoteTrack *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+		if remoteTrack.Kind() == webrtc.RTPCodecTypeAudio {
+			go startRemotePlayback(watchCtx, outputDev, pulseEnv, remoteTrack)
+		}
+	})
+
 	if answerer, ok := e.cfg.Signaler.(AnswererSignaler); ok {
+		pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+			if dc.Label() != "bridge" {
+				return
+			}
+			var configured sync.Once
+			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+				configured.Do(func() {
+					// Sony rtcBridge requires floor control + receiving capability before forwarding audio.
+					floorReq, _ := json.Marshal(map[string]any{
+						"category": "request",
+						"type":     "setFloorControlParameters",
+						"id":       1,
+						"payload": map[string]any{
+							"algorithm":  "sieVadAudioLevelBased01",
+							"parameters": map[string]any{"maxAudioStreams": 8},
+						},
+					})
+					_ = dc.Send(floorReq)
+
+					capReq, _ := json.Marshal(map[string]any{
+						"category": "request",
+						"type":     "setReceivingCapability",
+						"id":       2,
+						"payload": map[string]any{
+							"receivingCapability": map[string]any{
+								"audio": map[string]any{
+									"opus": []map[string]any{
+										{"codec": "CELT", "bitrate": 24},
+										{"codec": "CELT", "bitrate": 40},
+									},
+								},
+							},
+						},
+					})
+					_ = dc.Send(capReq)
+				})
+
+				var env struct {
+					Type    string `json:"type"`
+					Payload struct {
+						Offer *struct {
+							SDP string `json:"sdp"`
+						} `json:"offer"`
+					} `json:"payload"`
+				}
+				if err := json.Unmarshal(msg.Data, &env); err == nil && env.Type == "offerUpdated" && env.Payload.Offer != nil && env.Payload.Offer.SDP != "" {
+					go e.handleRenegotiate(watchCtx, pc, answerer, partyID, env.Payload.Offer.SDP)
+				}
+			})
+		})
+
 		offerSDP, err := answerer.FetchOffer(ctx, partyID)
 		if err != nil {
+			cancel()
 			_ = pc.Close()
 			e.state.LastError = err.Error()
 			e.mu.Unlock()
@@ -97,6 +178,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			Type: webrtc.SDPTypeOffer,
 			SDP:  repairedOffer,
 		}); err != nil {
+			cancel()
 			_ = pc.Close()
 			e.state.LastError = err.Error()
 			e.mu.Unlock()
@@ -104,22 +186,36 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		}
 		answer, err := pc.CreateAnswer(nil)
 		if err != nil {
+			cancel()
 			_ = pc.Close()
 			e.state.LastError = err.Error()
 			e.mu.Unlock()
 			return fmt.Errorf("voice: create answer: %w", err)
 		}
+		gatherComplete := webrtc.GatheringCompletePromise(pc)
 		if err := pc.SetLocalDescription(answer); err != nil {
+			cancel()
 			_ = pc.Close()
 			e.state.LastError = err.Error()
 			e.mu.Unlock()
 			return fmt.Errorf("voice: set local answer: %w", err)
 		}
-		adaptedAnswer := MungeSonyAnswerSDP(AdaptSonySDP(answer.SDP, SonySDPConfig{
+		// Wait for ICE candidates to be gathered into LocalDescription before submitting to Sony.
+		select {
+		case <-gatherComplete:
+		case <-time.After(6 * time.Second):
+		case <-ctx.Done():
+		}
+		localSDP := answer.SDP
+		if ld := pc.LocalDescription(); ld != nil && ld.SDP != "" {
+			localSDP = ld.SDP
+		}
+		adaptedAnswer := MungeSonyAnswerSDP(AdaptSonySDP(localSDP, SonySDPConfig{
 			PreferActiveDTLS:  true,
 			MaxAverageBitrate: 40000,
 		}))
 		if err := answerer.SubmitAnswer(ctx, partyID, adaptedAnswer); err != nil {
+			cancel()
 			_ = pc.Close()
 			e.state.LastError = err.Error()
 			e.mu.Unlock()
@@ -128,11 +224,13 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 	} else {
 		offer, err := pc.CreateOffer(nil)
 		if err != nil {
+			cancel()
 			_ = pc.Close()
 			e.mu.Unlock()
 			return fmt.Errorf("voice: create offer: %w", err)
 		}
 		if err := pc.SetLocalDescription(offer); err != nil {
+			cancel()
 			_ = pc.Close()
 			e.mu.Unlock()
 			return fmt.Errorf("voice: set local description: %w", err)
@@ -145,6 +243,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		if e.cfg.Signaler != nil {
 			answerSDP, err := e.cfg.Signaler.ExchangeSDP(ctx, partyID, outboundSDP)
 			if err != nil {
+				cancel()
 				_ = pc.Close()
 				e.mu.Unlock()
 				return fmt.Errorf("voice: signal exchange: %w", err)
@@ -154,6 +253,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 					Type: webrtc.SDPTypeAnswer,
 					SDP:  answerSDP,
 				}); err != nil {
+					cancel()
 					_ = pc.Close()
 					e.mu.Unlock()
 					return fmt.Errorf("voice: set remote description: %w", err)
@@ -163,8 +263,8 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 	}
 
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
-		if state == webrtc.ICEConnectionStateFailed || state == webrtc.ICEConnectionStateDisconnected {
-			e.handleSuspendDisconnect(partyID)
+		if state == webrtc.ICEConnectionStateFailed {
+			e.handleICEFailed(partyID)
 		}
 	})
 
@@ -174,14 +274,74 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 	e.state.RejoinPartyID = ""
 	e.state.LastError = ""
 
-	watchCtx, cancel := context.WithCancel(context.Background())
 	e.stopWatch = cancel
 	startNow := e.cfg.NowFunc()
 	go e.watchSuspend(watchCtx, partyID, startNow)
+	go startMicCapture(watchCtx, inputDev, pulseEnv, e.mixer, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.state.SelfMuted
+	}, localTrack)
 	e.mu.Unlock()
 
 	e.emit(VoiceEvent{Type: "voice_connected", PartyID: partyID})
 	return nil
+}
+
+func (e *Engine) handleRenegotiate(ctx context.Context, pc *webrtc.PeerConnection, answerer AnswererSignaler, partyID, offerSDP string) {
+	repaired := RepairSonyOfferSDP(offerSDP)
+	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: repaired}); err != nil {
+		return
+	}
+	ans, err := pc.CreateAnswer(nil)
+	if err != nil {
+		return
+	}
+	gatherComplete := webrtc.GatheringCompletePromise(pc)
+	if err := pc.SetLocalDescription(ans); err != nil {
+		return
+	}
+	select {
+	case <-gatherComplete:
+	case <-time.After(4 * time.Second):
+	case <-ctx.Done():
+		return
+	}
+	localSDP := ans.SDP
+	if ld := pc.LocalDescription(); ld != nil && ld.SDP != "" {
+		localSDP = ld.SDP
+	}
+	adapted := MungeSonyAnswerSDP(AdaptSonySDP(localSDP, SonySDPConfig{
+		PreferActiveDTLS:  true,
+		MaxAverageBitrate: 40000,
+	}))
+	_ = answerer.SubmitAnswer(ctx, partyID, adapted)
+}
+
+func (e *Engine) handleICEFailed(partyID string) {
+	e.mu.Lock()
+	if e.state.PartyID != partyID {
+		e.mu.Unlock()
+		return
+	}
+	if e.stopWatch != nil {
+		e.stopWatch()
+		e.stopWatch = nil
+	}
+	if e.pc != nil {
+		_ = e.pc.Close()
+		e.pc = nil
+	}
+	e.state.Connected = false
+	e.state.LastError = "Voice ICE connection failed (check network/NAT)"
+	e.state.Participants = []ParticipantState{}
+	e.mu.Unlock()
+
+	e.emit(VoiceEvent{
+		Type:    "voice_disconnected",
+		PartyID: partyID,
+		Detail:  "ice_failed",
+	})
 }
 
 func (e *Engine) watchSuspend(ctx context.Context, partyID string, last time.Time) {
