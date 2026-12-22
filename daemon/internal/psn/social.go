@@ -1,0 +1,195 @@
+package psn
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+)
+
+// Centralized PSN mobile endpoints so Phase 0 live-capture adjustments stay in one place.
+const (
+	epFriendsList     = "/api/userProfile/v1/internal/users/me/friends"
+	epPresenceWrite   = "/api/userProfile/v1/internal/users/me/availability"
+	epPartySessions   = "/api/sessionManager/v1/partySessions"
+	epPartyInvites    = "/api/sessionManager/v1/users/me/partySessionInvitations"
+)
+
+type SocialClient struct {
+	auth    *AuthManager
+	http    *HTTPClient
+	baseURL string
+}
+
+func NewSocialClient(auth *AuthManager, httpClient *HTTPClient, baseURL string) *SocialClient {
+	if baseURL == "" {
+		baseURL = DefaultAPIBaseURL
+	}
+	if httpClient == nil {
+		httpClient = NewHTTPClient(nil)
+	}
+	return &SocialClient{
+		auth:    auth,
+		http:    httpClient,
+		baseURL: strings.TrimRight(baseURL, "/"),
+	}
+}
+
+func (s *SocialClient) authedJSON(ctx context.Context, method, path string, body any, out any) (int, error) {
+	tok, err := s.auth.AccessToken(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return 0, err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, s.baseURL+path, reader)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	resp, err := s.http.Do(ctx, req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, fmt.Errorf("psn social %s %s: status %d", method, path, resp.StatusCode)
+	}
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return resp.StatusCode, err
+		}
+	}
+	return resp.StatusCode, nil
+}
+
+func (s *SocialClient) ListOnlineFriends(ctx context.Context) ([]Friend, error) {
+	var resp struct {
+		Friends []Friend `json:"friends"`
+	}
+	if _, err := s.authedJSON(ctx, http.MethodGet, epFriendsList, nil, &resp); err != nil {
+		return nil, err
+	}
+
+	online := make([]Friend, 0, len(resp.Friends))
+	for _, f := range resp.Friends {
+		if f.OnlineStatus == StatusOnline || f.OnlineStatus == StatusBusy {
+			online = append(online, f)
+		}
+	}
+	sort.SliceStable(online, func(i, j int) bool {
+		return friendRank(online[i]) < friendRank(online[j])
+	})
+	return online, nil
+}
+
+func friendRank(f Friend) int {
+	switch {
+	case f.InParty:
+		return 0
+	case f.GameTitle != "":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func (s *SocialClient) ListOpenParties(ctx context.Context) ([]PartySummary, error) {
+	var resp struct {
+		PartySessions []PartySummary `json:"partySessions"`
+	}
+	if _, err := s.authedJSON(ctx, http.MethodGet, epPartySessions, nil, &resp); err != nil {
+		return nil, err
+	}
+	open := make([]PartySummary, 0, len(resp.PartySessions))
+	for _, p := range resp.PartySessions {
+		if p.Joinable {
+			open = append(open, p)
+		}
+	}
+	return open, nil
+}
+
+func (s *SocialClient) ListPendingInvites(ctx context.Context) ([]PartyInvite, error) {
+	var resp struct {
+		Invitations []PartyInvite `json:"invitations"`
+	}
+	if _, err := s.authedJSON(ctx, http.MethodGet, epPartyInvites, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Invitations, nil
+}
+
+func (s *SocialClient) CreateParty(ctx context.Context, name string, open bool, inviteAccountIDs []string) (PartySummary, error) {
+	payload := map[string]any{
+		"partyName":        name,
+		"joinable":         open,
+		"inviteAccountIds": inviteAccountIDs,
+	}
+	var out PartySummary
+	if _, err := s.authedJSON(ctx, http.MethodPost, epPartySessions, payload, &out); err != nil {
+		return PartySummary{}, err
+	}
+	return out, nil
+}
+
+func (s *SocialClient) JoinParty(ctx context.Context, partyID string) (PartySummary, error) {
+	var out PartySummary
+	path := fmt.Sprintf("%s/%s/members", epPartySessions, partyID)
+	if _, err := s.authedJSON(ctx, http.MethodPost, path, map[string]any{}, &out); err != nil {
+		return PartySummary{}, err
+	}
+	if out.ID == "" {
+		out.ID = partyID
+	}
+	return out, nil
+}
+
+func (s *SocialClient) LeaveParty(ctx context.Context, partyID string) error {
+	path := fmt.Sprintf("%s/%s/members/me", epPartySessions, partyID)
+	_, err := s.authedJSON(ctx, http.MethodDelete, path, nil, nil)
+	return err
+}
+
+func (s *SocialClient) RespondInvite(ctx context.Context, inviteID string, accept bool) error {
+	action := "decline"
+	if accept {
+		action = "accept"
+	}
+	path := fmt.Sprintf("%s/%s/%s", epPartyInvites, inviteID, action)
+	_, err := s.authedJSON(ctx, http.MethodPost, path, map[string]any{}, nil)
+	return err
+}
+
+func (s *SocialClient) SetOnlineStatus(ctx context.Context, status OnlineStatus) error {
+	switch status {
+	case StatusOnline, StatusBusy, StatusOffline:
+	default:
+		return fmt.Errorf("psn: invalid online status %q", status)
+	}
+	payload := map[string]string{"availability": string(status)}
+	code, err := s.authedJSON(ctx, http.MethodPut, epPresenceWrite, payload, nil)
+	if err != nil {
+		if code == http.StatusForbidden || code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
+			return fmt.Errorf("%w (status %d)", ErrPresenceWriteUnsupported, code)
+		}
+		return err
+	}
+	return nil
+}
