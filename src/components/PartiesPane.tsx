@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { Friend, PartyInvite, PartySummary } from "../types";
 
 interface PartiesPaneProps {
+  myOnlineId?: string;
   openParties: PartySummary[];
   pendingInvites: PartyInvite[];
   friends: Friend[];
@@ -11,6 +12,7 @@ interface PartiesPaneProps {
 }
 
 export const PartiesPane: React.FC<PartiesPaneProps> = ({
+  myOnlineId,
   openParties,
   pendingInvites,
   friends,
@@ -19,6 +21,8 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
   const [partyName, setPartyName] = useState("");
   const [isOpen, setIsOpen] = useState(true);
   const [selectedFriends, setSelectedFriends] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
   const toggleFriend = (accountId: string) => {
     setSelectedFriends((prev) =>
@@ -27,14 +31,31 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
   };
 
   const handleCreate = async () => {
-    await api.createParty(partyName.trim() || "Steam Deck Party", isOpen, isOpen ? [] : selectedFriends);
-    setPartyName("");
-    setSelectedFriends([]);
-    onRefresh();
+    setBusy(true);
+    setError("");
+    try {
+      const fallbackName = myOnlineId ? `${myOnlineId}'s Party` : "PlayStation Party";
+      const res = (await api.createParty(
+        partyName.trim() || fallbackName,
+        isOpen,
+        isOpen ? [] : selectedFriends
+      )) as PartySummary & { error?: string };
+      if (res?.error) {
+        setError(res.error);
+      } else {
+        setPartyName("");
+        setSelectedFriends([]);
+        onRefresh();
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
-    <div>
+    <div style={{ width: "100%", boxSizing: "border-box" }}>
       {pendingInvites.length > 0 && (
         <PanelSection title={`Pending Invites (${pendingInvites.length})`}>
           {pendingInvites.map((inv) => (
@@ -43,26 +64,24 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
                 <div style={{ fontSize: "12px" }}>
                   <strong>{inv.partyName || "Closed Party"}</strong> from {inv.fromOnlineId}
                 </div>
-                <div style={{ display: "flex", gap: "6px" }}>
-                  <ButtonItem
-                    layout="inline"
-                    onClick={async () => {
-                      await api.respondInvite(inv.invitationId, true, inv.partySessionId);
-                      onRefresh();
-                    }}
-                  >
-                    Accept
-                  </ButtonItem>
-                  <ButtonItem
-                    layout="inline"
-                    onClick={async () => {
-                      await api.respondInvite(inv.invitationId, false, inv.partySessionId);
-                      onRefresh();
-                    }}
-                  >
-                    Decline
-                  </ButtonItem>
-                </div>
+                <ButtonItem
+                  layout="below"
+                  onClick={async () => {
+                    await api.respondInvite(inv.invitationId, true, inv.partySessionId);
+                    onRefresh();
+                  }}
+                >
+                  Accept Invite
+                </ButtonItem>
+                <ButtonItem
+                  layout="below"
+                  onClick={async () => {
+                    await api.respondInvite(inv.invitationId, false, inv.partySessionId);
+                    onRefresh();
+                  }}
+                >
+                  Decline
+                </ButtonItem>
               </div>
             </PanelSectionRow>
           ))}
@@ -72,14 +91,14 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
       <PanelSection title={`Open Parties (${openParties.length})`}>
         {openParties.length === 0 ? (
           <PanelSectionRow>
-            <div style={{ fontSize: "12px", opacity: 0.7 }}>No open parties right now.</div>
+            <div style={{ fontSize: "12px", opacity: 0.65 }}>No open parties right now.</div>
           </PanelSectionRow>
         ) : (
           openParties.map((p) => (
             <PanelSectionRow key={p.partySessionId}>
               <ButtonItem
                 layout="below"
-                label={`${p.partyName || "Open Party"} (${p.members.length}/${p.maxMembers || 8})`}
+                label={`${p.partyName || "PlayStation Party"} (${p.members.length}/${p.maxMembers || 16})`}
                 onClick={async () => {
                   await api.joinParty(p.partySessionId);
                   onRefresh();
@@ -92,12 +111,16 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
         )}
       </PanelSection>
 
-      <PanelSection title="Create Party">
+      <PanelSection title="Start a Party">
         <PanelSectionRow>
-          <TextField label="Party Name" value={partyName} onChange={(e) => setPartyName(e.target.value)} />
+          <TextField
+            label="Party Name (Optional)"
+            value={partyName}
+            onChange={(e) => setPartyName(e.target.value)}
+          />
         </PanelSectionRow>
         <PanelSectionRow>
-          <ToggleField label="Open Party" checked={isOpen} onChange={setIsOpen} />
+          <ToggleField label="Open to Friends" checked={isOpen} onChange={setIsOpen} />
         </PanelSectionRow>
         {!isOpen &&
           friends.map((f) => (
@@ -110,10 +133,17 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
             </PanelSectionRow>
           ))}
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={handleCreate}>
-            Create & Join Party
+          <ButtonItem layout="below" disabled={busy} onClick={handleCreate}>
+            {busy ? "Creating Party..." : "Create Party"}
           </ButtonItem>
         </PanelSectionRow>
+        {error && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "11px", color: "#ff6b6b", wordBreak: "break-word" }}>
+              {error}
+            </div>
+          </PanelSectionRow>
+        )}
       </PanelSection>
     </div>
   );

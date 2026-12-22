@@ -12,14 +12,18 @@ import { SettingsPane } from "./components/SettingsPane";
 import { usePsnStore } from "./state/usePsnStore";
 import type { MainTab } from "./types";
 
-const TABS: MainTab[] = ["parties", "friends", "chats", "settings"];
+const TABS: { id: MainTab; label: string }[] = [
+  { id: "parties", label: "Parties" },
+  { id: "friends", label: "Friends" },
+  { id: "chats", label: "Chats" },
+  { id: "settings", label: "Settings" },
+];
 
 const Content: React.FC = () => {
   const {
     state,
     loading,
     refresh,
-    setOnlineStatus,
     setParticipantVolume,
     setAudioMix,
     rejoinParty,
@@ -28,8 +32,8 @@ const Content: React.FC = () => {
   const [jumpLatestSignal, setJumpLatestSignal] = useState(0);
 
   const cycleTab = (delta: number) => {
-    const idx = TABS.indexOf(tab);
-    setTab(TABS[(idx + delta + TABS.length) % TABS.length]);
+    const idx = TABS.findIndex((t) => t.id === tab);
+    setTab(TABS[(idx + delta + TABS.length) % TABS.length].id);
   };
 
   if (loading) {
@@ -53,24 +57,61 @@ const Content: React.FC = () => {
         if (btn === 7) setTab("parties"); // L2 -> jump to active voice controls
         if (btn === 8) setJumpLatestSignal((n) => n + 1); // R2 -> jump to latest message
       }}
-      style={{ display: "flex", flexDirection: "column", gap: "6px" }}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: "4px",
+        width: "100%",
+        maxWidth: "100%",
+        overflowX: "hidden",
+        boxSizing: "border-box",
+      }}
     >
       <HeaderBar
+        me={state.me}
         onlineStatus={state.onlineStatus}
-        presenceWriteDegraded={state.presenceWriteDegraded}
         voice={state.voice}
-        onChangeStatus={setOnlineStatus}
         onFocusVoice={() => setTab("parties")}
       />
 
       <ActiveVoiceBanner voice={state.voice} onRejoin={rejoinParty} onRefresh={refresh} />
 
-      <Focusable style={{ display: "flex", gap: "4px", padding: "0 6px" }}>
-        {TABS.map((t) => (
-          <ButtonItem key={t} layout="inline" onClick={() => setTab(t)}>
-            {t.toUpperCase()}
-          </ButtonItem>
-        ))}
+      <Focusable
+        flow-children="horizontal"
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+          gap: "4px",
+          padding: "4px 8px",
+          width: "100%",
+          boxSizing: "border-box",
+        }}
+      >
+        {TABS.map((t) => {
+          const active = tab === t.id;
+          return (
+            <Focusable
+              key={t.id}
+              onActivate={() => setTab(t.id)}
+              onClick={() => setTab(t.id)}
+              style={{
+                textAlign: "center",
+                padding: "6px 2px",
+                fontSize: "11px",
+                fontWeight: active ? 700 : 500,
+                borderRadius: "6px",
+                background: active ? "#0070d1" : "rgba(255,255,255,0.07)",
+                color: "#fff",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              {t.label}
+            </Focusable>
+          );
+        })}
       </Focusable>
 
       {tab === "parties" && (
@@ -82,6 +123,7 @@ const Content: React.FC = () => {
             onRefresh={refresh}
           />
           <PartiesPane
+            myOnlineId={state.me?.onlineId}
             openParties={state.openParties}
             pendingInvites={state.pendingInvites}
             friends={state.friends}

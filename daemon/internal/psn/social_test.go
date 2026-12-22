@@ -134,3 +134,33 @@ func TestSetOnlineStatusDegradedMode(t *testing.T) {
 		}
 	}
 }
+
+func TestCreatePartyV2PayloadAndOptionalName(t *testing.T) {
+	var gotPayload map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/sessionManager/v2/partySessions" {
+			_ = json.NewDecoder(r.Body).Decode(&gotPayload)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"v2PartySessions": []map[string]any{{"sessionId": "party-uuid-123"}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	am := seedAuthManager(t, srv)
+	sc := psn.NewSocialClient(am, psn.NewHTTPClient(srv.Client()), srv.URL)
+	party, err := sc.CreateParty(context.Background(), "", true, nil)
+	if err != nil {
+		t.Fatalf("CreateParty: %v", err)
+	}
+	if party.ID != "party-uuid-123" || party.Name != "PlayStation Party" {
+		t.Fatalf("party = %+v", party)
+	}
+	sessions, ok := gotPayload["v2PartySessions"].([]any)
+	if !ok || len(sessions) != 1 {
+		t.Fatalf("expected v2PartySessions array, got %+v", gotPayload)
+	}
+}

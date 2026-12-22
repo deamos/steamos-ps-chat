@@ -3,6 +3,7 @@ package psn
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,20 +11,118 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // Centralized PSN mobile endpoints so Phase 0 live-capture adjustments stay in one place.
 const (
-	epFriendsList        = "/api/userProfile/v1/internal/users/me/friends"
-	epProfilesBatch      = "/api/userProfile/v1/internal/users/profiles"
-	epPresencesBatch     = "/api/userProfile/v1/internal/users/basicPresences"
-	epPresenceWrite      = "/api/userProfile/v1/internal/users/me/availability"
-	epPartySessions      = "/api/sessionManager/v2/partySessions"
-	epMyPartySessions    = "/api/sessionManager/v2/users/me/partySessions"
+	epFriendsList         = "/api/userProfile/v1/internal/users/me/friends"
+	epMyProfile           = "/api/userProfile/v1/internal/users/me/profiles"
+	epMyPresence          = "/api/userProfile/v1/internal/users/me/basicPresences?type=primary"
+	epProfilesBatch       = "/api/userProfile/v1/internal/users/profiles"
+	epPresencesBatch      = "/api/userProfile/v1/internal/users/basicPresences"
+	epPresenceWrite       = "/api/userProfile/v1/internal/users/me/availability"
+	epPartySessions       = "/api/sessionManager/v2/partySessions"
+	epMyPartySessions     = "/api/sessionManager/v2/users/me/partySessions"
 	epFriendPartySessions = "/api/sessionManager/v2/friends/partySessions"
-	epGroupOpenParties   = "/api/gamingLoungeGroups/v1/members/me/groups/openPartySessions"
-	epPartyInvites       = "/api/sessionManager/v2/users/me/partySessionsInvitations"
+	epGroupOpenParties    = "/api/gamingLoungeGroups/v1/members/me/groups/openPartySessions"
+	epPartyInvites        = "/api/sessionManager/v2/users/me/partySessionsInvitations"
 )
+
+func (s *SocialClient) GetMyProfile(ctx context.Context) (SelfProfile, error) {
+	out := SelfProfile{OnlineStatus: StatusOffline}
+
+	var profResp struct {
+		AccountID      string `json:"accountId"`
+		OnlineID       string `json:"onlineId"`
+		PersonalDetail struct {
+			FirstName       string `json:"firstName"`
+			LastName        string `json:"lastName"`
+			ProfilePictures []struct {
+				Size string `json:"size"`
+				URL  string `json:"url"`
+			} `json:"profilePictures"`
+		} `json:"personalDetail"`
+		Avatars []struct {
+			Size string `json:"size"`
+			URL  string `json:"url"`
+		} `json:"avatars"`
+		Profile *struct {
+			AccountID      string `json:"accountId"`
+			OnlineID       string `json:"onlineId"`
+			PersonalDetail struct {
+				FirstName       string `json:"firstName"`
+				LastName        string `json:"lastName"`
+				ProfilePictures []struct {
+					Size string `json:"size"`
+					URL  string `json:"url"`
+				} `json:"profilePictures"`
+			} `json:"personalDetail"`
+			Avatars []struct {
+				Size string `json:"size"`
+				URL  string `json:"url"`
+			} `json:"avatars"`
+		} `json:"profile"`
+	}
+
+	if _, err := s.authedJSON(ctx, http.MethodGet, epMyProfile, nil, &profResp); err == nil {
+		out.AccountID = profResp.AccountID
+		out.OnlineID = profResp.OnlineID
+		fn, ln := profResp.PersonalDetail.FirstName, profResp.PersonalDetail.LastName
+		pics := profResp.PersonalDetail.ProfilePictures
+		avs := profResp.Avatars
+		if profResp.Profile != nil {
+			if out.AccountID == "" {
+				out.AccountID = profResp.Profile.AccountID
+			}
+			if out.OnlineID == "" {
+				out.OnlineID = profResp.Profile.OnlineID
+			}
+			if fn == "" && ln == "" {
+				fn, ln = profResp.Profile.PersonalDetail.FirstName, profResp.Profile.PersonalDetail.LastName
+			}
+			if len(pics) == 0 {
+				pics = profResp.Profile.PersonalDetail.ProfilePictures
+			}
+			if len(avs) == 0 {
+				avs = profResp.Profile.Avatars
+			}
+		}
+		out.DisplayName = strings.TrimSpace(fn + " " + ln)
+		for _, p := range pics {
+			if p.Size == "m" || out.AvatarURL == "" {
+				out.AvatarURL = p.URL
+			}
+		}
+		if out.AvatarURL == "" {
+			for _, a := range avs {
+				if a.Size == "m" || out.AvatarURL == "" {
+					out.AvatarURL = a.URL
+				}
+			}
+		}
+	}
+
+	var presResp struct {
+		BasicPresence struct {
+			Availability        string `json:"availability"`
+			PrimaryPlatformInfo struct {
+				OnlineStatus string `json:"onlineStatus"`
+			} `json:"primaryPlatformInfo"`
+		} `json:"basicPresence"`
+	}
+	if _, err := s.authedJSON(ctx, http.MethodGet, epMyPresence, nil, &presResp); err == nil {
+		if presResp.BasicPresence.PrimaryPlatformInfo.OnlineStatus == "online" ||
+			presResp.BasicPresence.Availability == "availableToPlay" {
+			out.OnlineStatus = StatusOnline
+		} else if presResp.BasicPresence.PrimaryPlatformInfo.OnlineStatus == "busy" {
+			out.OnlineStatus = StatusBusy
+		}
+	}
+
+	return out, nil
+}
 
 type SocialClient struct {
 	auth    *AuthManager
@@ -255,6 +354,18 @@ func (s *SocialClient) ListOpenParties(ctx context.Context) ([]PartySummary, err
 		}
 	}
 
+	var myResp struct {
+		V2UserPartySessions []struct {
+			SessionID   string `json:"sessionId"`
+			SessionName string `json:"sessionName"`
+		} `json:"v2UserPartySessions"`
+	}
+	if _, err := s.authedJSON(ctx, http.MethodGet, epMyPartySessions, nil, &myResp); err == nil {
+		for _, m := range myResp.V2UserPartySessions {
+			addRaw([]PartySummary{{ID: m.SessionID, Name: m.SessionName, Joinable: true}})
+		}
+	}
+
 	var friendResp struct {
 		V2PartySessions        []PartySummary `json:"v2PartySessions"`
 		V2FriendsPartySessions []PartySummary `json:"v2FriendsPartySessions"`
@@ -298,17 +409,91 @@ func (s *SocialClient) ListPendingInvites(ctx context.Context) ([]PartyInvite, e
 	return resp.Invitations, nil
 }
 
+func defaultMemberCustomData4() string {
+	slots := []string{"", "", "1", "0", "6.2.0", "0", "0", "0", "", ""}
+	raw, _ := json.Marshal(slots)
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
 func (s *SocialClient) CreateParty(ctx context.Context, name string, open bool, inviteAccountIDs []string) (PartySummary, error) {
-	payload := map[string]any{
-		"partyName":        name,
-		"joinable":         open,
-		"inviteAccountIds": inviteAccountIDs,
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "PlayStation Party"
 	}
-	var out PartySummary
-	if _, err := s.authedJSON(ctx, http.MethodPost, epPartySessions, payload, &out); err != nil {
+	if len(name) > 32 {
+		name = name[:32]
+	}
+
+	joinableUserType := "INVITE_ONLY"
+	visibilityType := "INVITE_ONLY"
+	if open {
+		joinableUserType = "FRIENDS"
+		visibilityType = "FRIENDS_ONLY"
+	}
+
+	payload := map[string]any{
+		"v2PartySessions": []map[string]any{
+			{
+				"sessionType":      "ROOM",
+				"sessionName":      name,
+				"maxMembers":       16,
+				"joinableUserType": joinableUserType,
+				"visibilityType":   visibilityType,
+				"members": []map[string]any{
+					{
+						"accountId":          "me",
+						"platform":           "me",
+						"voiceChatActivated": false,
+						"customData4":        defaultMemberCustomData4(),
+						"pushContexts":       []map[string]string{{"contextId": uuid.NewString()}},
+					},
+				},
+			},
+		},
+	}
+
+	var resp struct {
+		V2PartySessions []struct {
+			SessionID   string `json:"sessionId"`
+			SessionName string `json:"sessionName"`
+		} `json:"v2PartySessions"`
+		PartySessionID string `json:"partySessionId"`
+		SessionID      string `json:"sessionId"`
+	}
+	if _, err := s.authedJSON(ctx, http.MethodPost, epPartySessions, payload, &resp); err != nil {
 		return PartySummary{}, err
 	}
-	return out, nil
+
+	sessionID := resp.PartySessionID
+	if sessionID == "" {
+		sessionID = resp.SessionID
+	}
+	if sessionID == "" && len(resp.V2PartySessions) > 0 {
+		sessionID = resp.V2PartySessions[0].SessionID
+	}
+	if sessionID == "" {
+		return PartySummary{}, fmt.Errorf("psn: Sony did not return a party session ID")
+	}
+
+	if len(inviteAccountIDs) > 0 {
+		invList := make([]map[string]any, 0, len(inviteAccountIDs))
+		for _, id := range inviteAccountIDs {
+			invList = append(invList, map[string]any{"to": map[string]string{"accountId": id}})
+		}
+		invPath := fmt.Sprintf("%s/%s/invitations", epPartySessions, url.PathEscape(sessionID))
+		_, _ = s.authedJSON(ctx, http.MethodPost, invPath, map[string]any{
+			"invitations":    invList,
+			"invitationType": "NORMAL",
+		}, nil)
+	}
+
+	return PartySummary{
+		ID:         sessionID,
+		Name:       name,
+		Joinable:   open,
+		MaxMembers: 16,
+		Members:    []PartyMember{},
+	}, nil
 }
 
 func (s *SocialClient) JoinParty(ctx context.Context, partyID string) (PartySummary, error) {

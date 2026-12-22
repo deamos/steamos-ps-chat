@@ -31,6 +31,7 @@ type Deps struct {
 type AppState struct {
 	Authenticated         bool               `json:"authenticated"`
 	SettingsFilePath      string             `json:"settingsFilePath,omitempty"`
+	Me                    *psn.SelfProfile   `json:"me,omitempty"`
 	OnlineStatus          psn.OnlineStatus   `json:"onlineStatus"`
 	PresenceWriteDegraded bool               `json:"presenceWriteDegraded"`
 	Friends               []psn.Friend       `json:"friends"`
@@ -191,6 +192,10 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	if st.Authenticated && s.deps.Social != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
+		if me, err := s.deps.Social.GetMyProfile(ctx); err == nil && me.OnlineID != "" {
+			st.Me = &me
+			st.OnlineStatus = me.OnlineStatus
+		}
 		if friends, err := s.deps.Social.ListOnlineFriends(ctx); err == nil && friends != nil {
 			st.Friends = friends
 		}
@@ -303,16 +308,13 @@ func (s *Server) handleCreateParty(w http.ResponseWriter, r *http.Request) {
 		InviteAccountIDs []string `json:"inviteAccountIds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
 		return
 	}
 	party, err := s.deps.Social.CreateParty(r.Context(), body.Name, body.Open, body.InviteAccountIDs)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
-	}
-	if s.deps.Voice != nil {
-		_ = s.deps.Voice.Join(r.Context(), party.ID)
 	}
 	writeJSON(w, http.StatusOK, party)
 }

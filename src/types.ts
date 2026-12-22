@@ -2,6 +2,14 @@ export type OnlineStatus = "online" | "busy" | "offline";
 
 export type MainTab = "parties" | "friends" | "chats" | "settings";
 
+export interface SelfProfile {
+  accountId: string;
+  onlineId: string;
+  displayName?: string;
+  avatarUrl?: string;
+  onlineStatus: OnlineStatus;
+}
+
 export interface Friend {
   accountId: string;
   onlineId: string;
@@ -91,6 +99,7 @@ export interface QRSessionInfo {
 export interface AppState {
   authenticated: boolean;
   settingsFilePath?: string;
+  me?: SelfProfile;
   onlineStatus: OnlineStatus;
   presenceWriteDegraded: boolean;
   friends: Friend[];

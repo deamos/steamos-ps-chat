@@ -14,6 +14,14 @@ const (
 
 var ErrPresenceWriteUnsupported = errors.New("psn: online status write endpoint unsupported or rejected")
 
+type SelfProfile struct {
+	AccountID    string       `json:"accountId"`
+	OnlineID     string       `json:"onlineId"`
+	DisplayName  string       `json:"displayName,omitempty"`
+	AvatarURL    string       `json:"avatarUrl,omitempty"`
+	OnlineStatus OnlineStatus `json:"onlineStatus"`
+}
+
 type Friend struct {
 	AccountID    string       `json:"accountId"`
 	OnlineID     string       `json:"onlineId"`
