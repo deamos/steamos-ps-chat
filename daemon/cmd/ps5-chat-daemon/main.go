@@ -1,0 +1,87 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/davidlockwood/ps5_chat/daemon/internal/audio"
+	"github.com/davidlockwood/ps5_chat/daemon/internal/ipc"
+	"github.com/davidlockwood/ps5_chat/daemon/internal/psn"
+	"github.com/davidlockwood/ps5_chat/daemon/internal/vault"
+	"github.com/davidlockwood/ps5_chat/daemon/internal/voice"
+)
+
+func main() {
+	settingsDir := flag.String("settings-dir", ".", "directory for encrypted credential vault")
+	flag.Parse()
+
+	secret := os.Getenv("PS5_CHAT_IPC_SECRET")
+	if secret == "" {
+		fmt.Fprintln(os.Stderr, "PS5_CHAT_IPC_SECRET environment variable is required")
+		os.Exit(2)
+	}
+
+	v, err := vault.New(*settingsDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "vault init failed: %v\n", err)
+		os.Exit(1)
+	}
+
+	httpClient := psn.NewHTTPClient(nil)
+	am := psn.NewAuthManager(v, httpClient, psn.DefaultAuthBaseURL)
+	sc := psn.NewSocialClient(am, httpClient, psn.DefaultAPIBaseURL)
+	cc := psn.NewChatClient(am, httpClient, psn.DefaultAPIBaseURL)
+	pw := audio.NewPipeWireBridge(nil)
+	ve := voice.NewEngine(voice.EngineConfig{
+		AudioBridge: pw,
+		Signaler:    voice.NewStubSignaler(),
+	})
+	defer ve.Close()
+
+	srv := ipc.NewServer(ipc.Deps{
+		Secret: secret,
+		Auth:   am,
+		Social: sc,
+		Chat:   cc,
+		Voice:  ve,
+		Audio:  pw,
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen loopback failed: %v\n", err)
+		os.Exit(1)
+	}
+
+	tcpAddr := ln.Addr().(*net.TCPAddr)
+	banner, _ := json.Marshal(map[string]int{"port": tcpAddr.Port})
+	fmt.Println(string(banner))
+
+	httpSrv := &http.Server{
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = ve.Leave(ctx)
+		_ = httpSrv.Shutdown(ctx)
+	}()
+
+	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		fmt.Fprintf(os.Stderr, "ipc server error: %v\n", err)
+		os.Exit(1)
+	}
+}
