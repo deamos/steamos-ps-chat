@@ -14,10 +14,21 @@ import (
 
 const attrGoogNetworkInfo stun.AttrType = 0xC057 // 49239
 
-var reIcePwd = regexp.MustCompile(`(?m)^a=ice-pwd:(\S+)`)
+var (
+	reIcePwd   = regexp.MustCompile(`(?m)^a=ice-pwd:(\S+)`)
+	reIceUfrag = regexp.MustCompile(`(?m)^a=ice-ufrag:(\S+)`)
+)
 
 func extractRemoteIcePwd(sdp string) string {
 	m := reIcePwd.FindStringSubmatch(sdp)
+	if len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
+
+func extractIceUfrag(sdp string) string {
+	m := reIceUfrag.FindStringSubmatch(sdp)
 	if len(m) == 2 {
 		return m[1]
 	}
@@ -78,6 +89,8 @@ type googNet struct {
 	transport.Net
 	mu           sync.RWMutex
 	remoteIcePwd string
+	localIcePwd  string
+	expectedUser string
 	patched      atomic.Int64
 	stunOK       atomic.Int64
 	stunErr      atomic.Int64
@@ -87,6 +100,7 @@ type googNet struct {
 	txOk         atomic.Int64
 	txErr        atomic.Int64
 	lastReqSrc   string
+	lastReqDiag  string
 	lastPatched  string
 }
 
@@ -129,6 +143,19 @@ func (g *googNet) LastPatchedDst() string {
 	return g.lastPatched
 }
 
+func (g *googNet) SetLocalIceCreds(localUfrag, localPwd, remoteUfrag string) {
+	g.mu.Lock()
+	g.localIcePwd = localPwd
+	g.expectedUser = localUfrag + ":" + remoteUfrag
+	g.mu.Unlock()
+}
+
+func (g *googNet) LastReqDiag() string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.lastReqDiag
+}
+
 func (g *googNet) recordInbound(p []byte, src string) {
 	g.rxTotal.Add(1)
 	if len(p) >= 20 && binary.BigEndian.Uint32(p[4:8]) == 0x2112A442 {
@@ -137,16 +164,38 @@ func (g *googNet) recordInbound(p []byte, src string) {
 		} else if p[0] == 0x01 && p[1] == 0x11 {
 			g.stunErr.Add(1)
 		} else if p[0] == 0x00 && p[1] == 0x01 {
-			g.rxReq.Add(1)
-			if src != "" {
+			n := g.rxReq.Add(1)
+			if n == 1 || n == 10 {
+				var m stun.Message
+				m.Raw = append([]byte(nil), p...)
+				diag := "decodeErr"
+				if err := m.Decode(); err == nil {
+					var u stun.Username
+					_ = u.GetFrom(&m)
+					g.mu.RLock()
+					exp, lpwd := g.expectedUser, g.localIcePwd
+					g.mu.RUnlock()
+					uMatch := string(u) == exp
+					intOK := lpwd != "" && stun.NewShortTermIntegrity(lpwd).Check(&m) == nil
+					fpOK := stun.Fingerprint.Check(&m) == nil
+					diag = "uMatch=" + boolStr(uMatch) + ",int=" + boolStr(intOK) + ",fp=" + boolStr(fpOK)
+				}
 				g.mu.Lock()
 				g.lastReqSrc = src
+				g.lastReqDiag = diag
 				g.mu.Unlock()
 			}
 		}
 	} else if len(p) > 0 && p[0] >= 20 && p[0] <= 63 {
 		g.rxDtls.Add(1)
 	}
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
 }
 
 func (g *googNet) maybePatch(p []byte, dst string) []byte {

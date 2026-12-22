@@ -243,6 +243,13 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		if ld := pc.LocalDescription(); ld != nil && ld.SDP != "" {
 			localSDP = ld.SDP
 		}
+		if gNet != nil {
+			gNet.SetLocalIceCreds(
+				extractIceUfrag(localSDP),
+				extractRemoteIcePwd(localSDP),
+				extractIceUfrag(repairedOffer),
+			)
+		}
 		adaptedAnswer := MungeSonyAnswerSDP(localSDP)
 		if err := answerer.SubmitAnswer(ctx, partyID, adaptedAnswer); err != nil {
 			cancel()
@@ -300,17 +307,16 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		if state == webrtc.ICEConnectionStateFailed {
-			var patched, okCnt, txOk, txErr, rxReq int64
-			var reqSrc string
+			var patched, okCnt, txOk, rxReq int64
+			var reqDiag string
 			if gNet != nil {
 				patched = gNet.PatchedCount()
 				okCnt = gNet.StunOKCount()
 				txOk = gNet.TxOkCount()
-				txErr = gNet.TxErrCount()
 				rxReq = gNet.RxReqCount()
-				reqSrc = gNet.LastReqSrc()
+				reqDiag = gNet.LastReqDiag()
 			}
-			e.handleICEFailed(partyID, fmt.Sprintf("ICE failed (g=%d ok=%d req=%d txOk=%d txErr=%d src=%s)", patched, okCnt, rxReq, txOk, txErr, reqSrc))
+			e.handleICEFailed(partyID, fmt.Sprintf("ICE failed (g=%d ok=%d req=%d txOk=%d %s)", patched, okCnt, rxReq, txOk, reqDiag))
 		}
 	})
 

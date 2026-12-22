@@ -303,16 +303,27 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
         </PanelSection>
       )}
 
-      <PanelSection title={`Open Parties (${joinableParties.length})`}>
+      <PanelSection>
         <PanelSectionRow>
-          <div style={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              width: "100%",
+              paddingBottom: "2px",
+            }}
+          >
+            <span style={{ fontSize: "12px", fontWeight: 700, textTransform: "uppercase", opacity: 0.78 }}>
+              Open Parties ({joinableParties.length})
+            </span>
             <FocusItem
               onActivate={onRefresh}
               style={{
                 background: "rgba(255,255,255,0.1)",
                 color: "#fff",
                 borderRadius: "6px",
-                padding: "3px 10px",
+                padding: "2px 8px",
                 fontSize: "10px",
                 fontWeight: 600,
                 cursor: "pointer",
