@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import secrets
+import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,14 +21,27 @@ class Plugin:
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._port: Optional[int] = None
         self._secret: str = ""
+        self._runtime_bin: Optional[str] = None
         self._ws_task: Optional[asyncio.Task] = None
         self._drain_tasks: List[asyncio.Task] = []
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     async def _main(self) -> None:
         self._secret = secrets.token_hex(32)
-        binary = os.path.join(decky.DECKY_PLUGIN_DIR, "bin", "ps5-chat-daemon")
+        src_binary = os.path.join(decky.DECKY_PLUGIN_DIR, "bin", "ps5-chat-daemon")
         settings_dir = decky.DECKY_PLUGIN_SETTINGS_DIR
+        runtime_dir = getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "/tmp")
+
+        # Execute from a runtime copy so Decky ZIP reinstalls never hit ETXTBSY
+        # when overwriting bin/ps5-chat-daemon in place.
+        binary = src_binary
+        if os.path.exists(src_binary):
+            os.makedirs(runtime_dir, exist_ok=True)
+            runtime_bin = os.path.join(runtime_dir, f"ps5-chat-daemon-{os.getpid()}")
+            shutil.copy2(src_binary, runtime_bin)
+            os.chmod(runtime_bin, 0o755)
+            binary = runtime_bin
+            self._runtime_bin = runtime_bin
 
         env = os.environ.copy()
         env["PS5_CHAT_IPC_SECRET"] = self._secret
@@ -76,13 +90,20 @@ class Plugin:
         if self._proc is not None:
             try:
                 self._proc.terminate()
-                await asyncio.wait_for(self._proc.wait(), timeout=3.0)
+                await asyncio.wait_for(self._proc.wait(), timeout=1.0)
             except Exception:
                 try:
                     self._proc.kill()
+                    await asyncio.wait_for(self._proc.wait(), timeout=1.0)
                 except Exception:
                     pass
             self._proc = None
+        if self._runtime_bin:
+            try:
+                os.remove(self._runtime_bin)
+            except OSError:
+                pass
+            self._runtime_bin = None
         self._port = None
 
     async def _forward_event(self, payload: Dict[str, Any]) -> None:

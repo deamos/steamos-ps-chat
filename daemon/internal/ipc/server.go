@@ -93,6 +93,13 @@ func (s *Server) Close() {
 		s.qrServer = nil
 	}
 	s.mu.Unlock()
+
+	s.wsMu.Lock()
+	for c := range s.wsClients {
+		_ = c.Close()
+		delete(s.wsClients, c)
+	}
+	s.wsMu.Unlock()
 }
 
 func (s *Server) forwardVoiceEvents() {
