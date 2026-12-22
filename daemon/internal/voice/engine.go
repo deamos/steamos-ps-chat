@@ -81,7 +81,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		webrtc.RTPCodecCapability{
 			MimeType:  webrtc.MimeTypeOpus,
 			ClockRate: 48000,
-			Channels:  1,
+			Channels:  2, // RFC 7587: WebRTC SDP advertises opus/48000/2 even for mono Opus payloads
 		},
 		"audio",
 		"ps5-chat-mic",

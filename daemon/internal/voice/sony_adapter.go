@@ -10,6 +10,7 @@ var (
 	reSwappedConn = regexp.MustCompile(`(?m)^c=IN (\S+) (IP4|IP6)(\r?)$`)
 	reOldSCTPM    = regexp.MustCompile(`(?m)^(m=application \d+) DTLS/SCTP \d+(\r?)$`)
 	reOldSCTPMap  = regexp.MustCompile(`(?m)^a=sctpmap:(\d+) webrtc-datachannel(?: \d+)?(\r?)$`)
+	reOpusMono    = regexp.MustCompile(`(?mi)^(a=rtpmap:\d+ opus)/48000/1(\r?)$`)
 	reGroupLS     = regexp.MustCompile(`(?m)^a=group:LS[^\r\n]*\r?\n`)
 	reIce2        = regexp.MustCompile(`(?m)^a=ice-options:ice2 `)
 	reEndCand     = regexp.MustCompile(`(?m)^a=end-of-candidates\r?\n`)
@@ -24,6 +25,7 @@ func RepairSonyOfferSDP(rawSDP string) string {
 	s := reSwappedConn.ReplaceAllString(rawSDP, "c=IN $2 $1$3")
 	s = reOldSCTPM.ReplaceAllString(s, "$1 UDP/DTLS/SCTP webrtc-datachannel$2")
 	s = reOldSCTPMap.ReplaceAllString(s, "a=sctp-port:$1$2")
+	s = reOpusMono.ReplaceAllString(s, "$1/48000/2$2")
 	return s
 }
 
