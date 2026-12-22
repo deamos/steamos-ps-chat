@@ -5,15 +5,22 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
 	DefaultMaxRetries  = 3
 	DefaultBaseBackoff = 250 * time.Millisecond
-	DefaultUserAgent   = "PlayStationApp/24.10.0 (Linux; SteamOS)"
+	DefaultUserAgent   = "okhttp/4.12.0"
+	DefaultPSNAppVer   = "PlayStationApp-Android/26.10.0"
 )
+
+var partySessionIDRe = regexp.MustCompile(`/partySessions/([a-fA-F0-9-]{36})(?:/|$)`)
 
 type HTTPClient struct {
 	Base        *http.Client
@@ -62,6 +69,17 @@ func (c *HTTPClient) Do(ctx context.Context, req *http.Request) (*http.Response,
 		}
 		if cloned.Header.Get("Accept-Language") == "" {
 			cloned.Header.Set("Accept-Language", "en-US")
+		}
+		if cloned.Header.Get("X-PSN-APP-VER") == "" {
+			cloned.Header.Set("X-PSN-APP-VER", DefaultPSNAppVer)
+		}
+		if cloned.Header.Get("X-PSN-REQUEST-ID") == "" {
+			cloned.Header.Set("X-PSN-REQUEST-ID", uuid.NewString())
+		}
+		if strings.Contains(cloned.URL.Path, "/sessionManager/") && cloned.Header.Get("X-PSN-SESSION-MANAGER-SESSION-IDS") == "" {
+			if m := partySessionIDRe.FindStringSubmatch(cloned.URL.Path); len(m) == 2 {
+				cloned.Header.Set("X-PSN-SESSION-MANAGER-SESSION-IDS", m[1])
+			}
 		}
 		if bodyBytes != nil {
 			cloned.Body = io.NopCloser(bytes.NewReader(bodyBytes))

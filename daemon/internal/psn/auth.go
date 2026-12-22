@@ -2,6 +2,8 @@ package psn
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,18 @@ import (
 
 	"github.com/davidlockwood/ps5_chat/daemon/internal/vault"
 )
+
+// CreateMobileDeviceID builds a PlayStation App mobile DUID so sessionManager/v2
+// and rtcBridge/v1 accept the issued JWT. Uses random per-install bytes only.
+func CreateMobileDeviceID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	instance := fmt.Sprintf("%030s", hex.EncodeToString(b))
+	desc := []byte(":   PS5Chat:Steam Deck")
+	suffix := make([]byte, len(desc)+16)
+	copy(suffix, desc)
+	return "00000007000801a8" + instance + hex.EncodeToString(suffix)
+}
 
 const (
 	DefaultAuthBaseURL  = "https://ca.account.sony.com"
@@ -80,7 +94,14 @@ func (a *AuthManager) ExchangeNPSSO(ctx context.Context, npsso string) (vault.Cr
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	code, err := a.fetchAuthCode(ctx, npsso)
+	deviceID := ""
+	if a.cached != nil && a.cached.DeviceID != "" {
+		deviceID = a.cached.DeviceID
+	} else {
+		deviceID = CreateMobileDeviceID()
+	}
+
+	code, err := a.fetchAuthCode(ctx, npsso, deviceID)
 	if err != nil {
 		return vault.Credentials{}, err
 	}
@@ -100,6 +121,7 @@ func (a *AuthManager) ExchangeNPSSO(ctx context.Context, npsso string) (vault.Cr
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
 		NPSSO:        npsso,
+		DeviceID:     deviceID,
 		ExpiresAt:    time.Now().UTC().Add(time.Duration(tok.ExpiresIn) * time.Second),
 	}
 	if err := a.vault.Save(creds); err != nil {
@@ -147,6 +169,7 @@ func (a *AuthManager) AccessToken(ctx context.Context) (string, error) {
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
 		NPSSO:        a.cached.NPSSO,
+		DeviceID:     a.cached.DeviceID,
 		ExpiresAt:    time.Now().UTC().Add(time.Duration(tok.ExpiresIn) * time.Second),
 	}
 	if updated.RefreshToken == "" {
@@ -166,13 +189,14 @@ func (a *AuthManager) SignOut() error {
 	return a.vault.Purge()
 }
 
-func (a *AuthManager) fetchAuthCode(ctx context.Context, npsso string) (string, error) {
+func (a *AuthManager) fetchAuthCode(ctx context.Context, npsso, deviceID string) (string, error) {
 	q := url.Values{
 		"access_type":   {"offline"},
 		"client_id":     {psnOAuthClientID},
 		"redirect_uri":  {psnOAuthRedirectURI},
 		"response_type": {"code"},
 		"scope":         {psnOAuthScope},
+		"duid":          {deviceID},
 	}
 	endpoint := a.authBaseURL + "/api/authz/v3/oauth/authorize?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

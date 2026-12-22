@@ -14,12 +14,15 @@ import (
 
 // Centralized PSN mobile endpoints so Phase 0 live-capture adjustments stay in one place.
 const (
-	epFriendsList     = "/api/userProfile/v1/internal/users/me/friends"
-	epProfilesBatch   = "/api/userProfile/v1/internal/users/profiles"
-	epPresencesBatch  = "/api/userProfile/v1/internal/users/basicPresences"
-	epPresenceWrite   = "/api/userProfile/v1/internal/users/me/availability"
-	epPartySessions   = "/api/sessionManager/v2/partySessions"
-	epPartyInvites    = "/api/sessionManager/v2/users/me/partySessionInvitations"
+	epFriendsList        = "/api/userProfile/v1/internal/users/me/friends"
+	epProfilesBatch      = "/api/userProfile/v1/internal/users/profiles"
+	epPresencesBatch     = "/api/userProfile/v1/internal/users/basicPresences"
+	epPresenceWrite      = "/api/userProfile/v1/internal/users/me/availability"
+	epPartySessions      = "/api/sessionManager/v2/partySessions"
+	epMyPartySessions    = "/api/sessionManager/v2/users/me/partySessions"
+	epFriendPartySessions = "/api/sessionManager/v2/friends/partySessions"
+	epGroupOpenParties   = "/api/gamingLoungeGroups/v1/members/me/groups/openPartySessions"
+	epPartyInvites       = "/api/sessionManager/v2/users/me/partySessionsInvitations"
 )
 
 type SocialClient struct {
@@ -225,27 +228,66 @@ func friendRank(f Friend) int {
 }
 
 func (s *SocialClient) ListOpenParties(ctx context.Context) ([]PartySummary, error) {
-	var resp struct {
-		PartySessions []PartySummary `json:"partySessions"`
-	}
-	if _, err := s.authedJSON(ctx, http.MethodGet, epPartySessions, nil, &resp); err != nil {
-		return nil, err
-	}
-	open := make([]PartySummary, 0, len(resp.PartySessions))
-	for _, p := range resp.PartySessions {
-		if p.Joinable {
+	seen := make(map[string]struct{})
+	var open []PartySummary
+
+	addRaw := func(raw []PartySummary) {
+		for _, p := range raw {
+			id := p.ID
+			if id == "" {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			if p.Name == "" {
+				p.Name = "PlayStation Party"
+			}
+			if p.MaxMembers == 0 {
+				p.MaxMembers = 16
+			}
+			p.Joinable = true
 			open = append(open, p)
 		}
 	}
+
+	var friendResp struct {
+		V2PartySessions        []PartySummary `json:"v2PartySessions"`
+		V2FriendsPartySessions []PartySummary `json:"v2FriendsPartySessions"`
+		PartySessions          []PartySummary `json:"partySessions"`
+	}
+	if _, err := s.authedJSON(ctx, http.MethodGet, epFriendPartySessions, nil, &friendResp); err == nil {
+		addRaw(friendResp.V2PartySessions)
+		addRaw(friendResp.V2FriendsPartySessions)
+		addRaw(friendResp.PartySessions)
+	}
+
+	var groupResp struct {
+		OpenPartySessions []struct {
+			SessionID string `json:"sessionId"`
+			Name      string `json:"sessionName"`
+		} `json:"openPartySessions"`
+	}
+	if _, err := s.authedJSON(ctx, http.MethodGet, epGroupOpenParties, nil, &groupResp); err == nil {
+		for _, g := range groupResp.OpenPartySessions {
+			addRaw([]PartySummary{{ID: g.SessionID, Name: g.Name, Joinable: true}})
+		}
+	}
+
 	return open, nil
 }
 
 func (s *SocialClient) ListPendingInvites(ctx context.Context) ([]PartyInvite, error) {
 	var resp struct {
-		Invitations []PartyInvite `json:"invitations"`
+		PartySessionsInvitations []PartyInvite `json:"partySessionsInvitations"`
+		Invitations              []PartyInvite `json:"invitations"`
 	}
 	if _, err := s.authedJSON(ctx, http.MethodGet, epPartyInvites, nil, &resp); err != nil {
 		return nil, err
+	}
+	if len(resp.PartySessionsInvitations) > 0 {
+		return resp.PartySessionsInvitations, nil
 	}
 	return resp.Invitations, nil
 }

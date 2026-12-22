@@ -29,6 +29,7 @@ type Credentials struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	NPSSO        string    `json:"npsso"`
+	DeviceID     string    `json:"device_id,omitempty"`
 	ExpiresAt    time.Time `json:"expires_at"`
 }
 

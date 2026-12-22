@@ -46,3 +46,11 @@ type Signaler interface {
 	ExchangeSDP(ctx context.Context, partyID string, offerSDP string) (answerSDP string, err error)
 	LeaveSession(ctx context.Context, partyID string) error
 }
+
+// AnswererSignaler is implemented by Sony's rtcBridge where Sony sends the Offer SDP
+// and the local client responds with an Answer SDP.
+type AnswererSignaler interface {
+	FetchOffer(ctx context.Context, partyID string) (offerSDP string, err error)
+	SubmitAnswer(ctx context.Context, partyID, answerSDP string) error
+	LeaveSession(ctx context.Context, partyID string) error
+}

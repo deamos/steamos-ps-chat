@@ -84,37 +84,74 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		return fmt.Errorf("voice: add audio transceiver: %w", err)
 	}
 
-	offer, err := pc.CreateOffer(nil)
-	if err != nil {
-		_ = pc.Close()
-		e.mu.Unlock()
-		return fmt.Errorf("voice: create offer: %w", err)
-	}
-	if err := pc.SetLocalDescription(offer); err != nil {
-		_ = pc.Close()
-		e.mu.Unlock()
-		return fmt.Errorf("voice: set local description: %w", err)
-	}
-	outboundSDP := AdaptSonySDP(offer.SDP, SonySDPConfig{
-		PreferActiveDTLS:  false,
-		MaxAverageBitrate: 64000,
-	})
-
-	if e.cfg.Signaler != nil {
-		answerSDP, err := e.cfg.Signaler.ExchangeSDP(ctx, partyID, outboundSDP)
+	if answerer, ok := e.cfg.Signaler.(AnswererSignaler); ok {
+		offerSDP, err := answerer.FetchOffer(ctx, partyID)
 		if err != nil {
 			_ = pc.Close()
 			e.mu.Unlock()
-			return fmt.Errorf("voice: signal exchange: %w", err)
+			return fmt.Errorf("voice: fetch sony offer: %w", err)
 		}
-		if answerSDP != "" {
-			if err := pc.SetRemoteDescription(webrtc.SessionDescription{
-				Type: webrtc.SDPTypeAnswer,
-				SDP:  answerSDP,
-			}); err != nil {
+		if err := pc.SetRemoteDescription(webrtc.SessionDescription{
+			Type: webrtc.SDPTypeOffer,
+			SDP:  offerSDP,
+		}); err != nil {
+			_ = pc.Close()
+			e.mu.Unlock()
+			return fmt.Errorf("voice: set remote offer: %w", err)
+		}
+		answer, err := pc.CreateAnswer(nil)
+		if err != nil {
+			_ = pc.Close()
+			e.mu.Unlock()
+			return fmt.Errorf("voice: create answer: %w", err)
+		}
+		if err := pc.SetLocalDescription(answer); err != nil {
+			_ = pc.Close()
+			e.mu.Unlock()
+			return fmt.Errorf("voice: set local answer: %w", err)
+		}
+		adaptedAnswer := AdaptSonySDP(answer.SDP, SonySDPConfig{
+			PreferActiveDTLS:  true,
+			MaxAverageBitrate: 40000,
+		})
+		if err := answerer.SubmitAnswer(ctx, partyID, adaptedAnswer); err != nil {
+			_ = pc.Close()
+			e.mu.Unlock()
+			return fmt.Errorf("voice: submit sony answer: %w", err)
+		}
+	} else {
+		offer, err := pc.CreateOffer(nil)
+		if err != nil {
+			_ = pc.Close()
+			e.mu.Unlock()
+			return fmt.Errorf("voice: create offer: %w", err)
+		}
+		if err := pc.SetLocalDescription(offer); err != nil {
+			_ = pc.Close()
+			e.mu.Unlock()
+			return fmt.Errorf("voice: set local description: %w", err)
+		}
+		outboundSDP := AdaptSonySDP(offer.SDP, SonySDPConfig{
+			PreferActiveDTLS:  false,
+			MaxAverageBitrate: 64000,
+		})
+
+		if e.cfg.Signaler != nil {
+			answerSDP, err := e.cfg.Signaler.ExchangeSDP(ctx, partyID, outboundSDP)
+			if err != nil {
 				_ = pc.Close()
 				e.mu.Unlock()
-				return fmt.Errorf("voice: set remote description: %w", err)
+				return fmt.Errorf("voice: signal exchange: %w", err)
+			}
+			if answerSDP != "" {
+				if err := pc.SetRemoteDescription(webrtc.SessionDescription{
+					Type: webrtc.SDPTypeAnswer,
+					SDP:  answerSDP,
+				}); err != nil {
+					_ = pc.Close()
+					e.mu.Unlock()
+					return fmt.Errorf("voice: set remote description: %w", err)
+				}
 			}
 		}
 	}

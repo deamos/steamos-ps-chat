@@ -65,7 +65,7 @@ func main() {
 	pw := audio.NewPipeWireBridge(nil)
 	ve := voice.NewEngine(voice.EngineConfig{
 		AudioBridge: pw,
-		Signaler:    voice.NewStubSignaler(),
+		Signaler:    voice.NewSonyRTCSignaler(am, httpClient, psn.DefaultAPIBaseURL),
 	})
 	defer ve.Close()
 

@@ -1,0 +1,211 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/davidlockwood/ps5_chat/daemon/internal/psn"
+)
+
+const (
+	epSessionV2 = "/api/sessionManager/v2/partySessions"
+	epRTCBridge = "/api/rtcBridge/v1/bridges"
+)
+
+type SonyBridgeInfo struct {
+	BridgeID    string `json:"bridgeId"`
+	BridgeToken string `json:"bridgeToken"`
+}
+
+type SonyRTCSignaler struct {
+	auth    *psn.AuthManager
+	http    *psn.HTTPClient
+	baseURL string
+
+	mu          sync.Mutex
+	activePeer  string
+	activeBridge SonyBridgeInfo
+}
+
+func NewSonyRTCSignaler(auth *psn.AuthManager, httpClient *psn.HTTPClient, baseURL string) *SonyRTCSignaler {
+	if baseURL == "" {
+		baseURL = psn.DefaultAPIBaseURL
+	}
+	if httpClient == nil {
+		httpClient = psn.NewHTTPClient(nil)
+	}
+	return &SonyRTCSignaler{
+		auth:    auth,
+		http:    httpClient,
+		baseURL: strings.TrimRight(baseURL, "/"),
+	}
+}
+
+func (s *SonyRTCSignaler) doJSON(ctx context.Context, method, path string, extraHeaders map[string]string, body any, out any) (int, error) {
+	tok, err := s.auth.AccessToken(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return 0, err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, s.baseURL+path, reader)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
+	resp, err := s.http.Do(ctx, req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, fmt.Errorf("sony rtc %s %s: status %d", method, path, resp.StatusCode)
+	}
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return resp.StatusCode, err
+		}
+	}
+	return resp.StatusCode, nil
+}
+
+// FetchOffer fetches the party's active rtcBridge, creates a peer (retrying Sony's
+// brief 404 sync window), and returns Sony's WebRTC Offer SDP.
+func (s *SonyRTCSignaler) FetchOffer(ctx context.Context, partyID string) (string, error) {
+	var partyResp struct {
+		Bridges []SonyBridgeInfo `json:"bridges"`
+	}
+	partyPath := fmt.Sprintf("%s/%s?fields=bridges,members", epSessionV2, url.PathEscape(partyID))
+	if _, err := s.doJSON(ctx, http.MethodGet, partyPath, nil, nil, &partyResp); err != nil {
+		return "", err
+	}
+	if len(partyResp.Bridges) == 0 || partyResp.Bridges[0].BridgeID == "" {
+		return "", fmt.Errorf("sony rtc: party %s has no active voice bridge", partyID)
+	}
+	bridge := partyResp.Bridges[0]
+
+	peerPath := fmt.Sprintf("%s/%s/peers?allow_duid_duplication=false&g=2", epRTCBridge, url.PathEscape(bridge.BridgeID))
+	rtcHeaders := map[string]string{}
+	if bridge.BridgeToken != "" {
+		rtcHeaders["X-PSN-BRIDGE-TOKEN"] = bridge.BridgeToken
+	}
+	mediaReq := map[string]any{
+		"mediaTypes": map[string]any{
+			"application": map[string]any{"isRequired": true},
+			"audio": map[string]any{
+				"isRequired": true,
+				"opus": []map[string]any{{
+					"bitrate":       40,
+					"channels":      1,
+					"codec":         "CELT",
+					"ptime":         40,
+					"samplingRates": []int{48000},
+				}},
+			},
+		},
+	}
+
+	var peerResp struct {
+		Peer struct {
+			PeerID string `json:"peerId"`
+			Offer  struct {
+				SDP string `json:"sdp"`
+			} `json:"offer"`
+		} `json:"peer"`
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		code, err := s.doJSON(ctx, http.MethodPost, peerPath, rtcHeaders, mediaReq, &peerResp)
+		if err == nil {
+			lastErr = nil
+			break
+		}
+		lastErr = err
+		if code != http.StatusNotFound {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(1200 * time.Millisecond):
+		}
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	if peerResp.Peer.PeerID == "" || peerResp.Peer.Offer.SDP == "" {
+		return "", fmt.Errorf("sony rtc: missing peerId or offer SDP")
+	}
+
+	s.mu.Lock()
+	s.activePeer = peerResp.Peer.PeerID
+	s.activeBridge = bridge
+	s.mu.Unlock()
+	return peerResp.Peer.Offer.SDP, nil
+}
+
+func (s *SonyRTCSignaler) SubmitAnswer(ctx context.Context, partyID, answerSDP string) error {
+	s.mu.Lock()
+	peerID := s.activePeer
+	bridge := s.activeBridge
+	s.mu.Unlock()
+	if peerID == "" || bridge.BridgeID == "" {
+		return fmt.Errorf("sony rtc: no active peer for answer")
+	}
+	answerPath := fmt.Sprintf("%s/%s/peers/%s/answer", epRTCBridge, url.PathEscape(bridge.BridgeID), url.PathEscape(peerID))
+	rtcHeaders := map[string]string{}
+	if bridge.BridgeToken != "" {
+		rtcHeaders["X-PSN-BRIDGE-TOKEN"] = bridge.BridgeToken
+	}
+	body := map[string]any{
+		"answer": map[string]string{"sdp": answerSDP},
+	}
+	_, err := s.doJSON(ctx, http.MethodPost, answerPath, rtcHeaders, body, nil)
+	return err
+}
+
+func (s *SonyRTCSignaler) ExchangeSDP(ctx context.Context, partyID string, offerSDP string) (string, error) {
+	return "", nil
+}
+
+func (s *SonyRTCSignaler) LeaveSession(ctx context.Context, partyID string) error {
+	s.mu.Lock()
+	peerID := s.activePeer
+	bridge := s.activeBridge
+	s.activePeer = ""
+	s.activeBridge = SonyBridgeInfo{}
+	s.mu.Unlock()
+	if peerID == "" || bridge.BridgeID == "" {
+		return nil
+	}
+	delPath := fmt.Sprintf("%s/%s/peers/%s", epRTCBridge, url.PathEscape(bridge.BridgeID), url.PathEscape(peerID))
+	rtcHeaders := map[string]string{}
+	if bridge.BridgeToken != "" {
+		rtcHeaders["X-PSN-BRIDGE-TOKEN"] = bridge.BridgeToken
+	}
+	_, err := s.doJSON(ctx, http.MethodDelete, delPath, rtcHeaders, nil, nil)
+	return err
+}

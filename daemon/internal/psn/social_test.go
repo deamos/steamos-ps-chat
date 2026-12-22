@@ -57,9 +57,9 @@ func TestListOnlineFriendsAndOpenParties(t *testing.T) {
 					{"accountId": "4", "availability": "unavailable", "primaryPlatformInfo": map[string]any{"onlineStatus": "offline"}},
 				},
 			})
-		case "/api/sessionManager/v2/partySessions":
+		case "/api/sessionManager/v2/friends/partySessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"partySessions": []map[string]any{
+				"v2PartySessions": []map[string]any{
 					{
 						"partySessionId": "p-open-1",
 						"partyName":      "Friday Night Co-op",
@@ -71,7 +71,7 @@ func TestListOnlineFriendsAndOpenParties(t *testing.T) {
 					},
 				},
 			})
-		case "/api/sessionManager/v2/users/me/partySessionInvitations":
+		case "/api/sessionManager/v2/users/me/partySessionsInvitations":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"invitations": []map[string]any{
 					{
