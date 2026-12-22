@@ -9,6 +9,7 @@ import {
 import React, { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Friend, PartyInvite, PartySummary, SelfProfile, VoiceState } from "../types";
+import { FocusItem } from "./FocusItem";
 import { formatMixLabel } from "./voiceHelpers";
 
 interface PartiesPaneProps {
@@ -304,9 +305,23 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
 
       <PanelSection title={`Open Parties (${joinableParties.length})`}>
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={onRefresh}>
-            Refresh Parties
-          </ButtonItem>
+          <div style={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
+            <FocusItem
+              onActivate={onRefresh}
+              style={{
+                background: "rgba(255,255,255,0.1)",
+                color: "#fff",
+                borderRadius: "6px",
+                padding: "3px 10px",
+                fontSize: "10px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+              focusedStyle={{ background: "#0070d1" }}
+            >
+              ↻ Refresh
+            </FocusItem>
+          </div>
         </PanelSectionRow>
         {joinableParties.length === 0 ? (
           <PanelSectionRow>

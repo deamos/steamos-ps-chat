@@ -84,6 +84,9 @@ type googNet struct {
 	rxTotal      atomic.Int64
 	rxReq        atomic.Int64
 	rxDtls       atomic.Int64
+	txOk         atomic.Int64
+	txErr        atomic.Int64
+	lastReqSrc   string
 	lastPatched  string
 }
 
@@ -111,15 +114,22 @@ func (g *googNet) PatchedCount() int64 { return g.patched.Load() }
 func (g *googNet) StunOKCount() int64  { return g.stunOK.Load() }
 func (g *googNet) StunErrCount() int64 { return g.stunErr.Load() }
 func (g *googNet) RxTotalCount() int64 { return g.rxTotal.Load() }
-func (g *googNet) RxReqCount() int64   { return g.rxReq.Load() }
-func (g *googNet) RxDtlsCount() int64  { return g.rxDtls.Load() }
+func (g *googNet) RxReqCount() int64  { return g.rxReq.Load() }
+func (g *googNet) RxDtlsCount() int64 { return g.rxDtls.Load() }
+func (g *googNet) TxOkCount() int64   { return g.txOk.Load() }
+func (g *googNet) TxErrCount() int64  { return g.txErr.Load() }
+func (g *googNet) LastReqSrc() string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.lastReqSrc
+}
 func (g *googNet) LastPatchedDst() string {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return g.lastPatched
 }
 
-func (g *googNet) recordInbound(p []byte) {
+func (g *googNet) recordInbound(p []byte, src string) {
 	g.rxTotal.Add(1)
 	if len(p) >= 20 && binary.BigEndian.Uint32(p[4:8]) == 0x2112A442 {
 		if p[0] == 0x01 && p[1] == 0x01 {
@@ -128,6 +138,11 @@ func (g *googNet) recordInbound(p []byte) {
 			g.stunErr.Add(1)
 		} else if p[0] == 0x00 && p[1] == 0x01 {
 			g.rxReq.Add(1)
+			if src != "" {
+				g.mu.Lock()
+				g.lastReqSrc = src
+				g.mu.Unlock()
+			}
 		}
 	} else if len(p) > 0 && p[0] >= 20 && p[0] <= 63 {
 		g.rxDtls.Add(1)
@@ -135,6 +150,13 @@ func (g *googNet) recordInbound(p []byte) {
 }
 
 func (g *googNet) maybePatch(p []byte, dst string) []byte {
+	if len(p) >= 20 && binary.BigEndian.Uint32(p[4:8]) == 0x2112A442 {
+		if p[0] == 0x01 && p[1] == 0x01 {
+			g.txOk.Add(1)
+		} else if p[0] == 0x01 && p[1] == 0x11 {
+			g.txErr.Add(1)
+		}
+	}
 	patched := PatchSTUNWithGoogNetworkInfo(p, g.getRemoteIcePwd())
 	if len(patched) != len(p) {
 		g.patched.Add(1)
@@ -197,7 +219,11 @@ func (c *googUDPConn) WriteToUDP(p []byte, addr *net.UDPAddr) (int, error) {
 func (c *googUDPConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, addr, err := c.UDPConn.ReadFrom(p)
 	if err == nil && n > 0 {
-		c.parent.recordInbound(p[:n])
+		src := ""
+		if addr != nil {
+			src = addr.String()
+		}
+		c.parent.recordInbound(p[:n], src)
 	}
 	return n, addr, err
 }
@@ -205,7 +231,11 @@ func (c *googUDPConn) ReadFrom(p []byte) (int, net.Addr, error) {
 func (c *googUDPConn) ReadFromUDP(p []byte) (int, *net.UDPAddr, error) {
 	n, addr, err := c.UDPConn.ReadFromUDP(p)
 	if err == nil && n > 0 {
-		c.parent.recordInbound(p[:n])
+		src := ""
+		if addr != nil {
+			src = addr.String()
+		}
+		c.parent.recordInbound(p[:n], src)
 	}
 	return n, addr, err
 }
@@ -218,7 +248,11 @@ type googPacketConn struct {
 func (c *googPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, addr, err := c.PacketConn.ReadFrom(p)
 	if err == nil && n > 0 {
-		c.parent.recordInbound(p[:n])
+		src := ""
+		if addr != nil {
+			src = addr.String()
+		}
+		c.parent.recordInbound(p[:n], src)
 	}
 	return n, addr, err
 }
