@@ -1,0 +1,14 @@
+node_modules/
+dist/
+bin/
+*.zip
+*.sha256
+.env
+*.key
+vault.enc
+.superpowers/
+__pycache__/
+*.pyc
+.pytest_cache/
+daemon/psn-spike
+daemon/ps5-chat-daemon
