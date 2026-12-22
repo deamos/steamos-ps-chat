@@ -1,0 +1,11 @@
+{
+  "name": "PS5 Chat",
+  "author": "davidlockwood",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["psn", "playstation", "chat", "voice", "party"],
+    "description": "SteamOS Decky plugin for PS5 text chat, party voice chat, open parties, online friends, and online status.",
+    "image": ""
+  }
+}
