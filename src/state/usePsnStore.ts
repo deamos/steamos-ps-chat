@@ -1,0 +1,87 @@
+import { toaster } from "@decky/api";
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../api/client";
+import type { AppState, OnlineStatus } from "../types";
+import {
+  applyPsnEvent,
+  applyStatusUpdateResult,
+  clampAudioMix,
+  clampParticipantVolume,
+  createInitialState,
+} from "./psnReducer";
+
+export function usePsnStore() {
+  const [state, setState] = useState<AppState>(createInitialState);
+  const [loading, setLoading] = useState(true);
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await api.getState();
+      if (next && typeof next.authenticated === "boolean") {
+        setState(next);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const unsub = api.subscribeEvents((ev) => {
+      setState((prev) => applyPsnEvent(prev, ev));
+      if (ev.type === "party_invite") {
+        toaster.toast({ title: "PS5 Party Invite", body: ev.summary ?? "New party invitation received" });
+      } else if (ev.type === "rejoin_available") {
+        toaster.toast({ title: "PS5 Party Disconnected", body: "Sleep/resume detected. Open PS5 Chat to rejoin." });
+      }
+    });
+    return () => {
+      unsub();
+    };
+  }, [refresh]);
+
+  const setOnlineStatus = useCallback(
+    async (status: OnlineStatus) => {
+      const prevStatus = state.onlineStatus;
+      setState((s) => ({ ...s, onlineStatus: status }));
+      const res = await api.setOnlineStatus(status);
+      setState((s) => applyStatusUpdateResult(s, prevStatus, res));
+      if (res.degraded) {
+        toaster.toast({
+          title: "Online Status Read-Only",
+          body: "Sony rejected the status write endpoint; showing current status only.",
+        });
+      }
+    },
+    [state.onlineStatus]
+  );
+
+  const setParticipantVolume = useCallback(async (participantId: string, pct: number) => {
+    const clamped = clampParticipantVolume(pct);
+    const voice = await api.setVoiceControls({ participantId, participantVolumePct: clamped });
+    setState((s) => ({ ...s, voice }));
+  }, []);
+
+  const setAudioMix = useCallback(async (balance: number) => {
+    const clamped = clampAudioMix(balance);
+    const voice = await api.setAudioMix(clamped);
+    setState((s) => ({ ...s, voice }));
+  }, []);
+
+  const rejoinParty = useCallback(async () => {
+    const target = state.voice.rejoinPartyId;
+    if (!target) return;
+    await api.joinParty(target);
+    await refresh();
+  }, [state.voice.rejoinPartyId, refresh]);
+
+  return {
+    state,
+    loading,
+    refresh,
+    setOnlineStatus,
+    setParticipantVolume,
+    setAudioMix,
+    rejoinParty,
+  };
+}

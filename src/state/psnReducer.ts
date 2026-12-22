@@ -1,0 +1,105 @@
+import type { AppState, OnlineStatus, PartyInvite, PsnEvent } from "../types";
+
+export function createInitialState(): AppState {
+  return {
+    authenticated: false,
+    onlineStatus: "online",
+    presenceWriteDegraded: false,
+    friends: [],
+    openParties: [],
+    pendingInvites: [],
+    threads: [],
+    voice: {
+      connected: false,
+      selfMuted: false,
+      noiseGateDb: -45,
+      audioMixBalance: 0.5,
+      participants: [],
+    },
+  };
+}
+
+export function clampParticipantVolume(pct: number): number {
+  if (!Number.isFinite(pct)) return 100;
+  return Math.max(0, Math.min(200, Math.round(pct)));
+}
+
+export function clampAudioMix(balance: number): number {
+  if (!Number.isFinite(balance)) return 0.5;
+  return Math.max(0, Math.min(1, balance));
+}
+
+export function applyStatusUpdateResult(
+  state: AppState,
+  previousStatus: OnlineStatus,
+  res: { onlineStatus?: OnlineStatus; degraded?: boolean; error?: string }
+): AppState {
+  if (res.degraded || res.error) {
+    return {
+      ...state,
+      onlineStatus: previousStatus,
+      presenceWriteDegraded: Boolean(res.degraded) || state.presenceWriteDegraded,
+    };
+  }
+  return {
+    ...state,
+    onlineStatus: res.onlineStatus ?? state.onlineStatus,
+    presenceWriteDegraded: false,
+  };
+}
+
+export function applyPsnEvent(state: AppState, ev: PsnEvent): AppState {
+  switch (ev.type) {
+    case "auth_changed":
+      return {
+        ...state,
+        authenticated: Boolean(ev.authenticated),
+      };
+    case "presence_changed":
+      return {
+        ...state,
+        onlineStatus: ev.onlineStatus ?? state.onlineStatus,
+      };
+    case "message":
+      return {
+        ...state,
+        threads: state.threads.map((t) =>
+          t.groupId === ev.groupId
+            ? {
+                ...t,
+                unreadCount: t.unreadCount + 1,
+                lastMessage: ev.summary ?? t.lastMessage,
+              }
+            : t
+        ),
+      };
+    case "party_invite": {
+      const invite = ev.payload as PartyInvite | undefined;
+      if (!invite || !invite.invitationId) return state;
+      const exists = state.pendingInvites.some((i) => i.invitationId === invite.invitationId);
+      if (exists) return state;
+      return {
+        ...state,
+        pendingInvites: [invite, ...state.pendingInvites],
+      };
+    }
+    case "rejoin_available":
+      return {
+        ...state,
+        voice: {
+          ...state.voice,
+          ...(ev.voice ?? {}),
+          connected: false,
+          rejoinPartyId: ev.partyId ?? ev.voice?.rejoinPartyId,
+        },
+      };
+    case "voice_connected":
+    case "voice_disconnected":
+      return {
+        ...state,
+        voice: ev.voice ? { ...ev.voice } : state.voice,
+      };
+    default:
+      return state;
+  }
+}
