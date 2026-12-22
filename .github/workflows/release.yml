@@ -1,0 +1,32 @@
+name: Build & Package Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+      - run: make test-go
+      - run: make test-py
+      - run: pnpm install --frozen-lockfile && pnpm test && pnpm run typecheck
+      - run: bash scripts/package-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps5-chat-linux-x86_64
+          path: |
+            ps5-chat-linux-x86_64.zip
+            ps5-chat-linux-x86_64.zip.sha256
