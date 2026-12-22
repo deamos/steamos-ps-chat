@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/davidlockwood/ps5_chat/daemon/internal/audio"
+	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -45,7 +46,9 @@ func NewEngine(cfg EngineConfig) *Engine {
 		cfg.AudioBridge = audio.NewPipeWireBridge(nil)
 	}
 	if len(cfg.ICEServers) == 0 {
-		cfg.ICEServers = []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
+		cfg.ICEServers = []webrtc.ICEServer{
+			{URLs: []string{"stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"}},
+		}
 	}
 	return &Engine{
 		cfg:    cfg,
@@ -71,7 +74,19 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		e.stopWatch = nil
 	}
 
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: e.cfg.ICEServers})
+	se := webrtc.SettingEngine{}
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	se.SetICETimeouts(15*time.Second, 25*time.Second, 2*time.Second)
+
+	var gNet *googNet
+	if gn, err := newGoogNet(); err == nil {
+		gNet = gn
+		se.SetNet(gn)
+	}
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(se))
+
+	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: e.cfg.ICEServers})
 	if err != nil {
 		e.mu.Unlock()
 		return fmt.Errorf("voice: create peer connection: %w", err)
@@ -174,6 +189,11 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			return fmt.Errorf("voice: fetch sony offer: %w", err)
 		}
 		repairedOffer := RepairSonyOfferSDP(offerSDP)
+		if gNet != nil {
+			if pwd := extractRemoteIcePwd(repairedOffer); pwd != "" {
+				gNet.SetRemoteIcePwd(pwd)
+			}
+		}
 		if err := pc.SetRemoteDescription(webrtc.SessionDescription{
 			Type: webrtc.SDPTypeOffer,
 			SDP:  repairedOffer,
