@@ -17,6 +17,7 @@ type VoiceState struct {
 	NoiseGateDB     float64            `json:"noiseGateDb"`
 	AudioMixBalance float64            `json:"audioMixBalance"`
 	RejoinPartyID   string             `json:"rejoinPartyId,omitempty"`
+	LastError       string             `json:"lastError,omitempty"`
 	Participants    []ParticipantState `json:"participants"`
 }
 

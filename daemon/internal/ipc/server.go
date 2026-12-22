@@ -210,7 +210,17 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			st.Friends = friends
 		}
 		if parties, err := s.deps.Social.ListOpenParties(ctx); err == nil && parties != nil {
-			st.OpenParties = parties
+			filtered := make([]psn.PartySummary, 0, len(parties))
+			for _, p := range parties {
+				if st.ActiveParty != nil && p.ID == st.ActiveParty.ID {
+					// Refresh activeParty member list & name from live party data.
+					updated := p
+					st.ActiveParty = &updated
+					continue
+				}
+				filtered = append(filtered, p)
+			}
+			st.OpenParties = filtered
 		}
 		if invites, err := s.deps.Social.ListPendingInvites(ctx); err == nil && invites != nil {
 			st.PendingInvites = invites

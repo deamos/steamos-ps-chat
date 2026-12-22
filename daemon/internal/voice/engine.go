@@ -88,6 +88,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		offerSDP, err := answerer.FetchOffer(ctx, partyID)
 		if err != nil {
 			_ = pc.Close()
+			e.state.LastError = err.Error()
 			e.mu.Unlock()
 			return fmt.Errorf("voice: fetch sony offer: %w", err)
 		}
@@ -96,17 +97,20 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			SDP:  offerSDP,
 		}); err != nil {
 			_ = pc.Close()
+			e.state.LastError = err.Error()
 			e.mu.Unlock()
 			return fmt.Errorf("voice: set remote offer: %w", err)
 		}
 		answer, err := pc.CreateAnswer(nil)
 		if err != nil {
 			_ = pc.Close()
+			e.state.LastError = err.Error()
 			e.mu.Unlock()
 			return fmt.Errorf("voice: create answer: %w", err)
 		}
 		if err := pc.SetLocalDescription(answer); err != nil {
 			_ = pc.Close()
+			e.state.LastError = err.Error()
 			e.mu.Unlock()
 			return fmt.Errorf("voice: set local answer: %w", err)
 		}
@@ -116,6 +120,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		})
 		if err := answerer.SubmitAnswer(ctx, partyID, adaptedAnswer); err != nil {
 			_ = pc.Close()
+			e.state.LastError = err.Error()
 			e.mu.Unlock()
 			return fmt.Errorf("voice: submit sony answer: %w", err)
 		}
@@ -166,6 +171,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 	e.state.Connected = true
 	e.state.PartyID = partyID
 	e.state.RejoinPartyID = ""
+	e.state.LastError = ""
 
 	watchCtx, cancel := context.WithCancel(context.Background())
 	e.stopWatch = cancel

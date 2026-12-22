@@ -123,18 +123,20 @@ const Content: React.FC = () => {
 
       {tab === "parties" && (
         <>
+          <PartiesPane
+            me={state.me}
+            activeParty={state.activeParty}
+            voice={state.voice}
+            openParties={state.openParties}
+            pendingInvites={state.pendingInvites}
+            friends={state.friends}
+            onSetAudioMix={setAudioMix}
+            onRefresh={refresh}
+          />
           <ActivePartyPanel
             voice={state.voice}
             onSetParticipantVolume={setParticipantVolume}
             onSetAudioMix={setAudioMix}
-            onRefresh={refresh}
-          />
-          <PartiesPane
-            myOnlineId={state.me?.onlineId}
-            activeParty={state.activeParty}
-            openParties={state.openParties}
-            pendingInvites={state.pendingInvites}
-            friends={state.friends}
             onRefresh={refresh}
           />
         </>

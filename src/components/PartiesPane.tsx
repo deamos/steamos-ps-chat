@@ -1,23 +1,35 @@
-import { ButtonItem, PanelSection, PanelSectionRow, TextField, ToggleField } from "@decky/ui";
-import React, { useState } from "react";
+import {
+  ButtonItem,
+  PanelSection,
+  PanelSectionRow,
+  SliderField,
+  TextField,
+  ToggleField,
+} from "@decky/ui";
+import React, { useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { Friend, PartyInvite, PartySummary } from "../types";
+import type { Friend, PartyInvite, PartySummary, SelfProfile, VoiceState } from "../types";
+import { formatMixLabel } from "./voiceHelpers";
 
 interface PartiesPaneProps {
-  myOnlineId?: string;
+  me?: SelfProfile;
   activeParty?: PartySummary;
+  voice: VoiceState;
   openParties: PartySummary[];
   pendingInvites: PartyInvite[];
   friends: Friend[];
+  onSetAudioMix: (balance: number) => void;
   onRefresh: () => void;
 }
 
 export const PartiesPane: React.FC<PartiesPaneProps> = ({
-  myOnlineId,
+  me,
   activeParty,
+  voice,
   openParties,
   pendingInvites,
   friends,
+  onSetAudioMix,
   onRefresh,
 }) => {
   const [partyName, setPartyName] = useState("");
@@ -25,6 +37,20 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
   const [selectedFriends, setSelectedFriends] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const avatarByOnlineId = useMemo(() => {
+    const map = new Map<string, string>();
+    if (me?.onlineId && me.avatarUrl) map.set(me.onlineId.toLowerCase(), me.avatarUrl);
+    for (const f of friends) {
+      if (f.onlineId && f.avatarUrl) map.set(f.onlineId.toLowerCase(), f.avatarUrl);
+    }
+    return map;
+  }, [me, friends]);
+
+  const joinableParties = useMemo(
+    () => openParties.filter((p) => !activeParty || p.partySessionId !== activeParty.partySessionId),
+    [openParties, activeParty]
+  );
 
   const toggleFriend = (accountId: string) => {
     setSelectedFriends((prev) =>
@@ -36,7 +62,7 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
     setBusy(true);
     setError("");
     try {
-      const fallbackName = myOnlineId ? `${myOnlineId}'s Party` : "PlayStation Party";
+      const fallbackName = me?.onlineId ? `${me.onlineId}'s Party` : "PlayStation Party";
       const res = (await api.createParty(
         partyName.trim() || fallbackName,
         isOpen,
@@ -61,10 +87,148 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
       {activeParty && (
         <PanelSection title="Current Party">
           <PanelSectionRow>
-            <div style={{ fontSize: "13px", fontWeight: 600 }}>
-              {activeParty.partyName || "PlayStation Party"}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                width: "100%",
+              }}
+            >
+              <div style={{ fontSize: "13px", fontWeight: 700, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+                {activeParty.partyName || "PlayStation Party"}
+              </div>
+              <span
+                style={{
+                  fontSize: "10px",
+                  fontWeight: 600,
+                  padding: "2px 7px",
+                  borderRadius: "10px",
+                  background: voice.connected ? "#1f6f43" : "#6e4c13",
+                  color: "#fff",
+                  flexShrink: 0,
+                }}
+              >
+                {voice.connected ? "Audio Connected" : "Audio Idle"}
+              </span>
             </div>
           </PanelSectionRow>
+
+          {!voice.connected && (
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                onClick={async () => {
+                  await api.joinParty(activeParty.partySessionId);
+                  onRefresh();
+                }}
+              >
+                Connect Audio
+              </ButtonItem>
+            </PanelSectionRow>
+          )}
+
+          {voice.lastError && !voice.connected && (
+            <PanelSectionRow>
+              <div style={{ fontSize: "10px", color: "#f5a623", wordBreak: "break-word" }}>
+                Audio: {voice.lastError}
+              </div>
+            </PanelSectionRow>
+          )}
+
+          <PanelSectionRow>
+            <ToggleField
+              label={voice.selfMuted ? "Mic Muted" : "Mic Active"}
+              checked={!voice.selfMuted}
+              onChange={async (micOn) => {
+                await api.setVoiceControls({ selfMuted: !micOn });
+                onRefresh();
+              }}
+            />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <SliderField
+              label={`Mix: ${formatMixLabel(voice.audioMixBalance)}`}
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(voice.audioMixBalance * 100)}
+              onChange={(val) => onSetAudioMix(val / 100)}
+            />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "5px" }}>
+              <div style={{ fontSize: "11px", opacity: 0.75, fontWeight: 600 }}>
+                In Party ({Math.max(1, activeParty.members.length)}/{activeParty.maxMembers || 16})
+              </div>
+              {(activeParty.members.length > 0
+                ? activeParty.members
+                : me?.onlineId
+                  ? [{ accountId: me.accountId, onlineId: me.onlineId, isHost: true, muted: voice.selfMuted, speaking: false }]
+                  : []
+              ).map((m) => {
+                const avatar = avatarByOnlineId.get((m.onlineId || "").toLowerCase());
+                return (
+                  <div
+                    key={m.accountId || m.onlineId}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      padding: "4px 6px",
+                      borderRadius: "6px",
+                      background: "rgba(255,255,255,0.05)",
+                    }}
+                  >
+                    {avatar ? (
+                      <img
+                        src={avatar}
+                        alt={m.onlineId}
+                        style={{
+                          width: "24px",
+                          height: "24px",
+                          borderRadius: "50%",
+                          objectFit: "cover",
+                          flexShrink: 0,
+                        }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          width: "24px",
+                          height: "24px",
+                          borderRadius: "50%",
+                          background: "#2d3748",
+                          color: "#fff",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          fontSize: "9px",
+                          fontWeight: 700,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {(m.onlineId || "PS").slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div style={{ fontSize: "12px", flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {m.onlineId}
+                      {me?.onlineId && m.onlineId.toLowerCase() === me.onlineId.toLowerCase()
+                        ? " (You)"
+                        : ""}
+                    </div>
+                    <span style={{ fontSize: "10px", opacity: 0.7 }}>
+                      {m.muted ? "Muted" : m.speaking ? "Speaking" : "In Voice"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </PanelSectionRow>
+
           <PanelSectionRow>
             <ButtonItem
               layout="below"
@@ -111,13 +275,13 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
         </PanelSection>
       )}
 
-      <PanelSection title={`Open Parties (${openParties.length})`}>
-        {openParties.length === 0 ? (
+      <PanelSection title={`Open Parties (${joinableParties.length})`}>
+        {joinableParties.length === 0 ? (
           <PanelSectionRow>
-            <div style={{ fontSize: "12px", opacity: 0.65 }}>No open parties right now.</div>
+            <div style={{ fontSize: "12px", opacity: 0.65 }}>No other open parties right now.</div>
           </PanelSectionRow>
         ) : (
-          openParties.map((p) => (
+          joinableParties.map((p) => (
             <PanelSectionRow key={p.partySessionId}>
               <ButtonItem
                 layout="below"
@@ -141,40 +305,42 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
         )}
       </PanelSection>
 
-      <PanelSection title="Start a Party">
-        <PanelSectionRow>
-          <TextField
-            label="Party Name (Optional)"
-            value={partyName}
-            onChange={(e) => setPartyName(e.target.value)}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ToggleField label="Open to Friends" checked={isOpen} onChange={setIsOpen} />
-        </PanelSectionRow>
-        {!isOpen &&
-          friends.map((f) => (
-            <PanelSectionRow key={f.accountId}>
-              <ToggleField
-                label={`Invite ${f.onlineId}`}
-                checked={selectedFriends.includes(f.accountId)}
-                onChange={() => toggleFriend(f.accountId)}
-              />
-            </PanelSectionRow>
-          ))}
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={handleCreate}>
-            {busy ? "Creating Party..." : "Create Party"}
-          </ButtonItem>
-        </PanelSectionRow>
-        {error && (
+      {!activeParty && (
+        <PanelSection title="Start a Party">
           <PanelSectionRow>
-            <div style={{ fontSize: "11px", color: "#ff6b6b", wordBreak: "break-word" }}>
-              {error}
-            </div>
+            <TextField
+              label="Party Name (Optional)"
+              value={partyName}
+              onChange={(e) => setPartyName(e.target.value)}
+            />
           </PanelSectionRow>
-        )}
-      </PanelSection>
+          <PanelSectionRow>
+            <ToggleField label="Open to Friends" checked={isOpen} onChange={setIsOpen} />
+          </PanelSectionRow>
+          {!isOpen &&
+            friends.map((f) => (
+              <PanelSectionRow key={f.accountId}>
+                <ToggleField
+                  label={`Invite ${f.onlineId}`}
+                  checked={selectedFriends.includes(f.accountId)}
+                  onChange={() => toggleFriend(f.accountId)}
+                />
+              </PanelSectionRow>
+            ))}
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={handleCreate}>
+              {busy ? "Creating Party..." : "Create & Join Party"}
+            </ButtonItem>
+          </PanelSectionRow>
+          {error && (
+            <PanelSectionRow>
+              <div style={{ fontSize: "11px", color: "#ff6b6b", wordBreak: "break-word" }}>
+                {error}
+              </div>
+            </PanelSectionRow>
+          )}
+        </PanelSection>
+      )}
     </div>
   );
 };

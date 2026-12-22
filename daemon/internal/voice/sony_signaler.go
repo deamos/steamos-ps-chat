@@ -16,8 +16,10 @@ import (
 )
 
 const (
-	epSessionV2 = "/api/sessionManager/v2/partySessions"
-	epRTCBridge = "/api/rtcBridge/v1/bridges"
+	epSessionV2    = "/api/sessionManager/v2/partySessions"
+	epRTCBridge    = "/api/rtcBridge/v1/bridges"
+	rtcTitleHeader = "X-PSN-RTC-TITLE-ID"
+	rtcTitleValue  = "METROPOL_AND"
 )
 
 type SonyBridgeInfo struct {
@@ -91,7 +93,8 @@ func (s *SonyRTCSignaler) doJSON(ctx context.Context, method, path string, extra
 	return resp.StatusCode, nil
 }
 
-// FetchOffer fetches the party's active rtcBridge, creates a peer (retrying Sony's
+// FetchOffer fetches (or creates + links) the party's active rtcBridge, activates
+// voiceChatActivated on our party membership, creates a peer (retrying Sony's
 // brief 404 sync window), and returns Sony's WebRTC Offer SDP.
 func (s *SonyRTCSignaler) FetchOffer(ctx context.Context, partyID string) (string, error) {
 	var partyResp struct {
@@ -109,13 +112,42 @@ func (s *SonyRTCSignaler) FetchOffer(ctx context.Context, partyID string) (strin
 	if len(bridges) == 0 && len(partyResp.V2PartySessions) > 0 {
 		bridges = partyResp.V2PartySessions[0].Bridges
 	}
-	if len(bridges) == 0 || bridges[0].BridgeID == "" {
-		return "", fmt.Errorf("sony rtc: party %s has no active voice bridge", partyID)
+
+	var bridge SonyBridgeInfo
+	if len(bridges) > 0 && bridges[0].BridgeID != "" {
+		bridge = bridges[0]
+	} else {
+		// No voice bridge on this party yet (e.g. newly created party): create and link one.
+		var created struct {
+			Bridge SonyBridgeInfo `json:"bridge"`
+		}
+		if _, err := s.doJSON(ctx, http.MethodPost, epRTCBridge, map[string]string{
+			rtcTitleHeader: rtcTitleValue,
+		}, map[string]any{}, &created); err != nil {
+			return "", fmt.Errorf("sony rtc: create voice bridge: %w", err)
+		}
+		if created.Bridge.BridgeID == "" || created.Bridge.BridgeToken == "" {
+			return "", fmt.Errorf("sony rtc: create voice bridge returned empty bridge")
+		}
+		bridge = created.Bridge
+		linkPath := fmt.Sprintf("%s/%s/bridges", epSessionV2, url.PathEscape(partyID))
+		if _, err := s.doJSON(ctx, http.MethodPost, linkPath, partyHeaders, map[string]any{
+			"bridges": []SonyBridgeInfo{bridge},
+		}, nil); err != nil {
+			return "", fmt.Errorf("sony rtc: link voice bridge: %w", err)
+		}
 	}
-	bridge := bridges[0]
+
+	// Activate voice on our party membership before creating the rtcBridge peer (avoids 404/2277389).
+	patchPath := fmt.Sprintf("%s/%s/members/me", epSessionV2, url.PathEscape(partyID))
+	_, _ = s.doJSON(ctx, http.MethodPatch, patchPath, partyHeaders, map[string]any{
+		"voiceChatActivated": true,
+	}, nil)
 
 	peerPath := fmt.Sprintf("%s/%s/peers?allow_duid_duplication=false&g=2", epRTCBridge, url.PathEscape(bridge.BridgeID))
-	rtcHeaders := map[string]string{}
+	rtcHeaders := map[string]string{
+		rtcTitleHeader: rtcTitleValue,
+	}
 	if bridge.BridgeToken != "" {
 		rtcHeaders["X-PSN-BRIDGE-TOKEN"] = bridge.BridgeToken
 	}
@@ -184,7 +216,9 @@ func (s *SonyRTCSignaler) SubmitAnswer(ctx context.Context, partyID, answerSDP s
 		return fmt.Errorf("sony rtc: no active peer for answer")
 	}
 	answerPath := fmt.Sprintf("%s/%s/peers/%s/answer", epRTCBridge, url.PathEscape(bridge.BridgeID), url.PathEscape(peerID))
-	rtcHeaders := map[string]string{}
+	rtcHeaders := map[string]string{
+		rtcTitleHeader: rtcTitleValue,
+	}
 	if bridge.BridgeToken != "" {
 		rtcHeaders["X-PSN-BRIDGE-TOKEN"] = bridge.BridgeToken
 	}
@@ -210,7 +244,9 @@ func (s *SonyRTCSignaler) LeaveSession(ctx context.Context, partyID string) erro
 		return nil
 	}
 	delPath := fmt.Sprintf("%s/%s/peers/%s", epRTCBridge, url.PathEscape(bridge.BridgeID), url.PathEscape(peerID))
-	rtcHeaders := map[string]string{}
+	rtcHeaders := map[string]string{
+		rtcTitleHeader: rtcTitleValue,
+	}
 	if bridge.BridgeToken != "" {
 		rtcHeaders["X-PSN-BRIDGE-TOKEN"] = bridge.BridgeToken
 	}

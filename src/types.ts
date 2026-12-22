@@ -79,6 +79,7 @@ export interface VoiceState {
   noiseGateDb: number;
   audioMixBalance: number;
   rejoinPartyId?: string;
+  lastError?: string;
   participants: ParticipantVoiceState[];
 }
 
