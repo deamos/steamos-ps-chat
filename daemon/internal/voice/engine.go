@@ -135,7 +135,6 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 	})
 
 	var localCands, remoteCands int
-	var offerDiag string
 	if answerer, ok := e.cfg.Signaler.(AnswererSignaler); ok {
 		pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 			if dc.Label() != "bridge" {
@@ -198,7 +197,6 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		}
 		repairedOffer := RepairSonyOfferSDP(offerSDP)
 		remoteCands = strings.Count(repairedOffer, "a=candidate:")
-		offerDiag = summarizeOfferSDP(repairedOffer)
 		if gNet != nil {
 			if pwd := extractRemoteIcePwd(repairedOffer); pwd != "" {
 				gNet.SetRemoteIcePwd(pwd)
@@ -248,10 +246,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			localSDP = ld.SDP
 		}
 		localCands = strings.Count(localSDP, "a=candidate:")
-		adaptedAnswer := MungeSonyAnswerSDP(AdaptSonySDP(localSDP, SonySDPConfig{
-			PreferActiveDTLS:  true,
-			MaxAverageBitrate: 40000,
-		}))
+		adaptedAnswer := MungeSonyAnswerSDP(localSDP)
 		if err := answerer.SubmitAnswer(ctx, partyID, adaptedAnswer); err != nil {
 			cancel()
 			_ = pc.Close()
@@ -308,13 +303,16 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		if state == webrtc.ICEConnectionStateFailed {
-			var patched, okCnt, errCnt int64
+			var patched, okCnt, errCnt, rxCnt int64
+			var dst string
 			if gNet != nil {
 				patched = gNet.PatchedCount()
 				okCnt = gNet.StunOKCount()
 				errCnt = gNet.StunErrCount()
+				rxCnt = gNet.RxTotalCount()
+				dst = gNet.LastPatchedDst()
 			}
-			e.handleICEFailed(partyID, fmt.Sprintf("ICE failed (l=%d r=%d g=%d ok=%d err=%d %s)", localCands, remoteCands, patched, okCnt, errCnt, offerDiag))
+			e.handleICEFailed(partyID, fmt.Sprintf("ICE failed (l=%d r=%d g=%d ok=%d err=%d rx=%d dst=%s)", localCands, remoteCands, patched, okCnt, errCnt, rxCnt, dst))
 		}
 	})
 
