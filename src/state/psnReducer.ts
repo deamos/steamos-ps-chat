@@ -133,13 +133,20 @@ export function applyPsnEvent(state: AppState, ev: PsnEvent): AppState {
           ...(ev.voice ?? {}),
           connected: false,
           rejoinPartyId: ev.partyId ?? ev.voice?.rejoinPartyId,
+          participants: Array.isArray(ev.voice?.participants) ? ev.voice.participants : [],
         },
       };
     case "voice_connected":
     case "voice_disconnected":
       return {
         ...state,
-        voice: ev.voice ? { ...ev.voice } : state.voice,
+        voice: ev.voice
+          ? {
+              ...state.voice,
+              ...ev.voice,
+              participants: Array.isArray(ev.voice.participants) ? ev.voice.participants : [],
+            }
+          : state.voice,
       };
     default:
       return state;

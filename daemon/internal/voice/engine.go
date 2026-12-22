@@ -310,7 +310,8 @@ func (e *Engine) State() VoiceState {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	cp := e.state
-	cp.Participants = append([]ParticipantState(nil), e.state.Participants...)
+	cp.Participants = make([]ParticipantState, len(e.state.Participants))
+	copy(cp.Participants, e.state.Participants)
 	return cp
 }
 
