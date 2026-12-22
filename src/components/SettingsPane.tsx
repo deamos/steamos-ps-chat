@@ -9,40 +9,33 @@ interface SettingsPaneProps {
 
 export const SettingsPane: React.FC<SettingsPaneProps> = ({ onSignedOut }) => {
   const [devices, setDevices] = useState<AudioDevice[]>([]);
-  const [inputId, setInputId] = useState("");
-  const [outputId, setOutputId] = useState("");
+  const [inputId, setInputId] = useState("default");
+  const [outputId, setOutputId] = useState("default");
   const [micAgcLocked, setMicAgcLocked] = useState(true);
   const [diag, setDiag] = useState<string>("");
 
   useEffect(() => {
     void api.listAudioDevices().then((res) => {
-      const list = res?.devices ?? [];
-      setDevices(list);
-      const preferredIn =
-        list.find((d) => d.kind === "input" && d.echoCancel) ??
-        list.find((d) => d.kind === "input");
-      const preferredOut = list.find((d) => d.kind === "output");
-      if (preferredIn) setInputId(preferredIn.id);
-      if (preferredOut) setOutputId(preferredOut.id);
+      setDevices(res?.devices ?? []);
     });
   }, []);
 
-  const inputOptions =
-    devices.filter((d) => d.kind === "input").length > 0
-      ? devices
-          .filter((d) => d.kind === "input")
-          .map((d) => ({
-            data: d.id,
-            label: d.echoCancel ? `${d.name} (Echo-Cancel)` : d.name,
-          }))
-      : [{ data: "default", label: "PipeWire Default Input" }];
+  const inputOptions = [
+    { data: "default", label: "Follow SteamOS Audio Settings" },
+    ...devices
+      .filter((d) => d.kind === "input")
+      .map((d) => ({
+        data: d.id,
+        label: d.echoCancel ? `${d.name} (Echo-Cancel)` : d.name,
+      })),
+  ];
 
-  const outputOptions =
-    devices.filter((d) => d.kind === "output").length > 0
-      ? devices
-          .filter((d) => d.kind === "output")
-          .map((d) => ({ data: d.id, label: d.name }))
-      : [{ data: "default", label: "PipeWire Default Output" }];
+  const outputOptions = [
+    { data: "default", label: "Follow SteamOS Audio Settings" },
+    ...devices
+      .filter((d) => d.kind === "output")
+      .map((d) => ({ data: d.id, label: d.name })),
+  ];
 
   return (
     <PanelSection title="Settings">

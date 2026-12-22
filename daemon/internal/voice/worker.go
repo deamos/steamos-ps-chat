@@ -14,6 +14,8 @@ type VoiceState struct {
 	Connected       bool               `json:"connected"`
 	PartyID         string             `json:"partyId,omitempty"`
 	SelfMuted       bool               `json:"selfMuted"`
+	SelfSpeaking    bool               `json:"selfSpeaking"`
+	SelfMicLevel    int                `json:"selfMicLevel"`
 	NoiseGateDB     float64            `json:"noiseGateDb"`
 	AudioMixBalance float64            `json:"audioMixBalance"`
 	RejoinPartyID   string             `json:"rejoinPartyId,omitempty"`

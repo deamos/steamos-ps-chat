@@ -76,6 +76,8 @@ export interface VoiceState {
   connected: boolean;
   partyId?: string;
   selfMuted: boolean;
+  selfSpeaking?: boolean;
+  selfMicLevel?: number;
   noiseGateDb: number;
   audioMixBalance: number;
   rejoinPartyId?: string;

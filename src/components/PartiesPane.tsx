@@ -139,13 +139,40 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
 
           <PanelSectionRow>
             <ToggleField
-              label={voice.selfMuted ? "Mic Muted" : "Mic Active"}
+              label={voice.selfMuted ? "Mic Muted" : voice.selfSpeaking ? "Mic Active (Talking)" : "Mic Active"}
               checked={!voice.selfMuted}
               onChange={async (micOn) => {
                 await api.setVoiceControls({ selfMuted: !micOn });
                 onRefresh();
               }}
             />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "3px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10px", opacity: 0.78 }}>
+                <span>Mic Input Level</span>
+                <span>{voice.selfMuted ? "Muted" : `${voice.selfMicLevel ?? 0}%`}</span>
+              </div>
+              <div
+                style={{
+                  width: "100%",
+                  height: "6px",
+                  borderRadius: "3px",
+                  background: "rgba(255,255,255,0.12)",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    width: `${voice.selfMuted ? 0 : Math.min(100, voice.selfMicLevel ?? 0)}%`,
+                    height: "100%",
+                    background: voice.selfSpeaking ? "#3fb950" : "#58a6ff",
+                    transition: "width 120ms linear",
+                  }}
+                />
+              </div>
+            </div>
           </PanelSectionRow>
 
           <PanelSectionRow>

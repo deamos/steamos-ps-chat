@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -128,6 +129,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		}
 	})
 
+	var localCands, remoteCands int
 	if answerer, ok := e.cfg.Signaler.(AnswererSignaler); ok {
 		pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 			if dc.Label() != "bridge" {
@@ -189,6 +191,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			return fmt.Errorf("voice: fetch sony offer: %w", err)
 		}
 		repairedOffer := RepairSonyOfferSDP(offerSDP)
+		remoteCands = strings.Count(repairedOffer, "a=candidate:")
 		if gNet != nil {
 			if pwd := extractRemoteIcePwd(repairedOffer); pwd != "" {
 				gNet.SetRemoteIcePwd(pwd)
@@ -230,6 +233,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		if ld := pc.LocalDescription(); ld != nil && ld.SDP != "" {
 			localSDP = ld.SDP
 		}
+		localCands = strings.Count(localSDP, "a=candidate:")
 		adaptedAnswer := MungeSonyAnswerSDP(AdaptSonySDP(localSDP, SonySDPConfig{
 			PreferActiveDTLS:  true,
 			MaxAverageBitrate: 40000,
@@ -284,7 +288,11 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		if state == webrtc.ICEConnectionStateFailed {
-			e.handleICEFailed(partyID)
+			var patched int64
+			if gNet != nil {
+				patched = gNet.PatchedCount()
+			}
+			e.handleICEFailed(partyID, fmt.Sprintf("Voice ICE failed (local=%d remote=%d goog=%d)", localCands, remoteCands, patched))
 		}
 	})
 
@@ -301,6 +309,15 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		return e.state.SelfMuted
+	}, func(speaking bool, levelPct int) {
+		e.mu.Lock()
+		changed := e.state.SelfSpeaking != speaking || (e.state.SelfMicLevel/10 != levelPct/10)
+		e.state.SelfSpeaking = speaking
+		e.state.SelfMicLevel = levelPct
+		e.mu.Unlock()
+		if changed {
+			e.emit(VoiceEvent{Type: "voice_connected", PartyID: partyID})
+		}
 	}, localTrack)
 	e.mu.Unlock()
 
@@ -338,7 +355,7 @@ func (e *Engine) handleRenegotiate(ctx context.Context, pc *webrtc.PeerConnectio
 	_ = answerer.SubmitAnswer(ctx, partyID, adapted)
 }
 
-func (e *Engine) handleICEFailed(partyID string) {
+func (e *Engine) handleICEFailed(partyID, reason string) {
 	e.mu.Lock()
 	if e.state.PartyID != partyID {
 		e.mu.Unlock()
@@ -353,7 +370,9 @@ func (e *Engine) handleICEFailed(partyID string) {
 		e.pc = nil
 	}
 	e.state.Connected = false
-	e.state.LastError = "Voice ICE connection failed (check network/NAT)"
+	e.state.SelfSpeaking = false
+	e.state.SelfMicLevel = 0
+	e.state.LastError = reason
 	e.state.Participants = []ParticipantState{}
 	e.mu.Unlock()
 

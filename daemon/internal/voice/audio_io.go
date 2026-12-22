@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"math"
 	"os/exec"
 	"time"
 
@@ -26,6 +27,7 @@ func startMicCapture(
 	env []string,
 	mixer *audio.Mixer,
 	isMuted func() bool,
+	onLevel func(speaking bool, levelPct int),
 	track *webrtc.TrackLocalStaticSample,
 ) {
 	enc, err := opus.NewEncoder(
@@ -67,6 +69,7 @@ func startMicCapture(
 	pcm := make([]int16, opusFrameSamples)
 	gatedBytes := make([]byte, opusFrameBytes)
 	opusBuf := make([]byte, 4000)
+	lastReport := time.Time{}
 
 	for {
 		if ctx.Err() != nil {
@@ -75,10 +78,24 @@ func startMicCapture(
 		if _, err := io.ReadFull(stdout, rawBuf); err != nil {
 			return
 		}
+		var sumSq float64
 		for i := 0; i < opusFrameSamples; i++ {
-			pcm[i] = int16(binary.LittleEndian.Uint16(rawBuf[i*2:]))
+			s := int16(binary.LittleEndian.Uint16(rawBuf[i*2:]))
+			pcm[i] = s
+			f := float64(s) / 32768.0
+			sumSq += f * f
 		}
-		gated, _ := mixer.ProcessMicFrame(pcm, isMuted())
+		muted := isMuted()
+		gated, speaking := mixer.ProcessMicFrame(pcm, muted)
+		if onLevel != nil && time.Since(lastReport) >= 150*time.Millisecond {
+			lastReport = time.Now()
+			levelPct := 0
+			if !muted {
+				rms := math.Sqrt(sumSq / float64(opusFrameSamples))
+				levelPct = int(math.Min(100, rms*400))
+			}
+			onLevel(speaking, levelPct)
+		}
 		for i := 0; i < opusFrameSamples; i++ {
 			binary.LittleEndian.PutUint16(gatedBytes[i*2:], uint16(gated[i]))
 		}

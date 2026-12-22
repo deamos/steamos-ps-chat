@@ -5,6 +5,7 @@ import (
 	"net"
 	"regexp"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pion/stun/v4"
 	"github.com/pion/transport/v5"
@@ -30,7 +31,6 @@ func PatchSTUNWithGoogNetworkInfo(raw []byte, remoteIcePwd string) []byte {
 	if remoteIcePwd == "" || len(raw) < 20 {
 		return raw
 	}
-	// STUN Binding Request (0x0001) with RFC 5389 magic cookie 0x2112A442.
 	if raw[0] != 0x00 || raw[1] != 0x01 || binary.BigEndian.Uint32(raw[4:8]) != 0x2112A442 {
 		return raw
 	}
@@ -39,7 +39,6 @@ func PatchSTUNWithGoogNetworkInfo(raw []byte, remoteIcePwd string) []byte {
 	if err := orig.Decode(); err != nil {
 		return raw
 	}
-	// Only patch authenticated ICE connectivity checks (which carry USERNAME + MESSAGE-INTEGRITY).
 	if !orig.Contains(stun.AttrUsername) || !orig.Contains(stun.AttrMessageIntegrity) {
 		return raw
 	}
@@ -72,6 +71,7 @@ type googNet struct {
 	transport.Net
 	mu           sync.RWMutex
 	remoteIcePwd string
+	patched      atomic.Int64
 }
 
 func newGoogNet() (*googNet, error) {
@@ -94,6 +94,16 @@ func (g *googNet) getRemoteIcePwd() string {
 	return g.remoteIcePwd
 }
 
+func (g *googNet) PatchedCount() int64 { return g.patched.Load() }
+
+func (g *googNet) maybePatch(p []byte) []byte {
+	patched := PatchSTUNWithGoogNetworkInfo(p, g.getRemoteIcePwd())
+	if len(patched) != len(p) {
+		g.patched.Add(1)
+	}
+	return patched
+}
+
 func (g *googNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UDPConn, error) {
 	c, err := g.Net.ListenUDP(network, locAddr)
 	if err != nil {
@@ -102,17 +112,47 @@ func (g *googNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UDP
 	return &googUDPConn{UDPConn: c, parent: g}, nil
 }
 
+func (g *googNet) ListenPacket(network string, address string) (net.PacketConn, error) {
+	c, err := g.Net.ListenPacket(network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &googPacketConn{PacketConn: c, parent: g}, nil
+}
+
 type googUDPConn struct {
 	transport.UDPConn
 	parent *googNet
 }
 
 func (c *googUDPConn) WriteTo(p []byte, addr net.Addr) (int, error) {
-	patched := PatchSTUNWithGoogNetworkInfo(p, c.parent.getRemoteIcePwd())
+	patched := c.parent.maybePatch(p)
 	n, err := c.UDPConn.WriteTo(patched, addr)
 	if err != nil {
 		return n, err
 	}
-	// Report original length to caller so pion/ice does not treat extra bytes as a short write.
+	return len(p), nil
+}
+
+func (c *googUDPConn) WriteToUDP(p []byte, addr *net.UDPAddr) (int, error) {
+	patched := c.parent.maybePatch(p)
+	n, err := c.UDPConn.WriteToUDP(patched, addr)
+	if err != nil {
+		return n, err
+	}
+	return len(p), nil
+}
+
+type googPacketConn struct {
+	net.PacketConn
+	parent *googNet
+}
+
+func (c *googPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	patched := c.parent.maybePatch(p)
+	n, err := c.PacketConn.WriteTo(patched, addr)
+	if err != nil {
+		return n, err
+	}
 	return len(p), nil
 }
