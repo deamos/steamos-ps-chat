@@ -72,6 +72,8 @@ type googNet struct {
 	mu           sync.RWMutex
 	remoteIcePwd string
 	patched      atomic.Int64
+	stunOK       atomic.Int64
+	stunErr      atomic.Int64
 }
 
 func newGoogNet() (*googNet, error) {
@@ -95,6 +97,18 @@ func (g *googNet) getRemoteIcePwd() string {
 }
 
 func (g *googNet) PatchedCount() int64 { return g.patched.Load() }
+func (g *googNet) StunOKCount() int64  { return g.stunOK.Load() }
+func (g *googNet) StunErrCount() int64 { return g.stunErr.Load() }
+
+func (g *googNet) recordInbound(p []byte) {
+	if len(p) >= 20 && binary.BigEndian.Uint32(p[4:8]) == 0x2112A442 {
+		if p[0] == 0x01 && p[1] == 0x01 {
+			g.stunOK.Add(1)
+		} else if p[0] == 0x01 && p[1] == 0x11 {
+			g.stunErr.Add(1)
+		}
+	}
+}
 
 func (g *googNet) maybePatch(p []byte) []byte {
 	patched := PatchSTUNWithGoogNetworkInfo(p, g.getRemoteIcePwd())
@@ -143,9 +157,33 @@ func (c *googUDPConn) WriteToUDP(p []byte, addr *net.UDPAddr) (int, error) {
 	return len(p), nil
 }
 
+func (c *googUDPConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, addr, err := c.UDPConn.ReadFrom(p)
+	if err == nil && n > 0 {
+		c.parent.recordInbound(p[:n])
+	}
+	return n, addr, err
+}
+
+func (c *googUDPConn) ReadFromUDP(p []byte) (int, *net.UDPAddr, error) {
+	n, addr, err := c.UDPConn.ReadFromUDP(p)
+	if err == nil && n > 0 {
+		c.parent.recordInbound(p[:n])
+	}
+	return n, addr, err
+}
+
 type googPacketConn struct {
 	net.PacketConn
 	parent *googNet
+}
+
+func (c *googPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, addr, err := c.PacketConn.ReadFrom(p)
+	if err == nil && n > 0 {
+		c.parent.recordInbound(p[:n])
+	}
+	return n, addr, err
 }
 
 func (c *googPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {

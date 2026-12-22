@@ -107,11 +107,6 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		e.mu.Unlock()
 		return fmt.Errorf("voice: create local audio track: %w", err)
 	}
-	if _, err := pc.AddTrack(localTrack); err != nil {
-		_ = pc.Close()
-		e.mu.Unlock()
-		return fmt.Errorf("voice: add local audio track: %w", err)
-	}
 
 	watchCtx, cancel := context.WithCancel(context.Background())
 
@@ -207,6 +202,13 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			e.mu.Unlock()
 			return fmt.Errorf("voice: set remote offer: %w", err)
 		}
+		if _, err := pc.AddTrack(localTrack); err != nil {
+			cancel()
+			_ = pc.Close()
+			e.state.LastError = err.Error()
+			e.mu.Unlock()
+			return fmt.Errorf("voice: add local audio track: %w", err)
+		}
 		answer, err := pc.CreateAnswer(nil)
 		if err != nil {
 			cancel()
@@ -246,6 +248,12 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			return fmt.Errorf("voice: submit sony answer: %w", err)
 		}
 	} else {
+		if _, err := pc.AddTrack(localTrack); err != nil {
+			cancel()
+			_ = pc.Close()
+			e.mu.Unlock()
+			return fmt.Errorf("voice: add local audio track: %w", err)
+		}
 		offer, err := pc.CreateOffer(nil)
 		if err != nil {
 			cancel()
@@ -288,11 +296,13 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		if state == webrtc.ICEConnectionStateFailed {
-			var patched int64
+			var patched, okCnt, errCnt int64
 			if gNet != nil {
 				patched = gNet.PatchedCount()
+				okCnt = gNet.StunOKCount()
+				errCnt = gNet.StunErrCount()
 			}
-			e.handleICEFailed(partyID, fmt.Sprintf("Voice ICE failed (local=%d remote=%d goog=%d)", localCands, remoteCands, patched))
+			e.handleICEFailed(partyID, fmt.Sprintf("Voice ICE failed (local=%d remote=%d goog=%d ok=%d err=%d)", localCands, remoteCands, patched, okCnt, errCnt))
 		}
 	})
 
