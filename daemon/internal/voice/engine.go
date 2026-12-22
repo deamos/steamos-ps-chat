@@ -135,6 +135,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 	})
 
 	var localCands, remoteCands int
+	var offerDiag string
 	if answerer, ok := e.cfg.Signaler.(AnswererSignaler); ok {
 		pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 			if dc.Label() != "bridge" {
@@ -197,6 +198,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		}
 		repairedOffer := RepairSonyOfferSDP(offerSDP)
 		remoteCands = strings.Count(repairedOffer, "a=candidate:")
+		offerDiag = summarizeOfferSDP(repairedOffer)
 		if gNet != nil {
 			if pwd := extractRemoteIcePwd(repairedOffer); pwd != "" {
 				gNet.SetRemoteIcePwd(pwd)
@@ -312,7 +314,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 				okCnt = gNet.StunOKCount()
 				errCnt = gNet.StunErrCount()
 			}
-			e.handleICEFailed(partyID, fmt.Sprintf("Voice ICE failed (local=%d remote=%d goog=%d ok=%d err=%d)", localCands, remoteCands, patched, okCnt, errCnt))
+			e.handleICEFailed(partyID, fmt.Sprintf("ICE failed (l=%d r=%d g=%d ok=%d err=%d %s)", localCands, remoteCands, patched, okCnt, errCnt, offerDiag))
 		}
 	})
 
@@ -373,6 +375,26 @@ func (e *Engine) handleRenegotiate(ctx context.Context, pc *webrtc.PeerConnectio
 		MaxAverageBitrate: 40000,
 	}))
 	_ = answerer.SubmitAnswer(ctx, partyID, adapted)
+}
+
+func summarizeOfferSDP(sdp string) string {
+	pwds := make(map[string]struct{})
+	var cands []string
+	iceLite := strings.Contains(sdp, "a=ice-lite")
+	bundle := strings.Contains(sdp, "a=group:BUNDLE")
+	for _, line := range strings.Split(strings.ReplaceAll(sdp, "\r\n", "\n"), "\n") {
+		if strings.HasPrefix(line, "a=ice-pwd:") {
+			pwds[strings.TrimPrefix(line, "a=ice-pwd:")] = struct{}{}
+		}
+		if strings.HasPrefix(line, "a=candidate:") && len(cands) < 3 {
+			f := strings.Fields(line)
+			if len(f) >= 8 {
+				// proto/ip/port/type
+				cands = append(cands, fmt.Sprintf("%s:%s:%s/%s", f[2], f[4], f[5], f[7]))
+			}
+		}
+	}
+	return fmt.Sprintf("lite=%v bdl=%v pwds=%d c=[%s]", iceLite, bundle, len(pwds), strings.Join(cands, ","))
 }
 
 func (e *Engine) handleICEFailed(partyID, reason string) {
