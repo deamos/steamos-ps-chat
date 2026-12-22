@@ -120,6 +120,7 @@ export interface PsnEvent {
   summary?: string;
   authenticated?: boolean;
   onlineStatus?: OnlineStatus;
+  activeParty?: PartySummary;
   voice?: VoiceState;
   payload?: unknown;
 }

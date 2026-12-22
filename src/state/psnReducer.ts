@@ -125,6 +125,15 @@ export function applyPsnEvent(state: AppState, ev: PsnEvent): AppState {
         pendingInvites: [invite, ...state.pendingInvites],
       };
     }
+    case "party_updated":
+      if (!ev.activeParty) return state;
+      return {
+        ...state,
+        activeParty: {
+          ...ev.activeParty,
+          members: Array.isArray(ev.activeParty.members) ? ev.activeParty.members : [],
+        },
+      };
     case "rejoin_available":
       return {
         ...state,

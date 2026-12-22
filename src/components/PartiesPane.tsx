@@ -303,6 +303,11 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
       )}
 
       <PanelSection title={`Open Parties (${joinableParties.length})`}>
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={onRefresh}>
+            Refresh Parties
+          </ButtonItem>
+        </PanelSectionRow>
         {joinableParties.length === 0 ? (
           <PanelSectionRow>
             <div style={{ fontSize: "12px", opacity: 0.65 }}>No other open parties right now.</div>

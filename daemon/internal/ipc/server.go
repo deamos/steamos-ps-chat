@@ -72,18 +72,80 @@ func NewServer(deps Deps) *Server {
 }
 
 func (s *Server) StartEvents(ctx context.Context) {
-	if s.deps.Events == nil {
-		return
-	}
-	ch, err := s.deps.Events.Subscribe(ctx)
-	if err != nil {
-		return
-	}
-	go func() {
-		for ev := range ch {
-			s.Broadcast(ev)
+	if s.deps.Events != nil {
+		if ch, err := s.deps.Events.Subscribe(ctx); err == nil {
+			go func() {
+				for ev := range ch {
+					s.Broadcast(ev)
+				}
+			}()
 		}
-	}()
+	}
+	// Live active-party roster watcher: detects members joining/leaving every 4s.
+	go s.watchActivePartyRoster(ctx)
+}
+
+func (s *Server) watchActivePartyRoster(ctx context.Context) {
+	ticker := time.NewTicker(4 * time.Second)
+	defer ticker.Stop()
+	var prevMembers map[string]string
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.mu.RLock()
+			ap := s.activeParty
+			s.mu.RUnlock()
+			if ap == nil || s.deps.Social == nil || s.deps.Auth == nil || !s.deps.Auth.IsAuthenticated() {
+				prevMembers = nil
+				continue
+			}
+			pollCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			parties, err := s.deps.Social.ListOpenParties(pollCtx)
+			cancel()
+			if err != nil {
+				continue
+			}
+			for _, p := range parties {
+				if p.ID != ap.ID {
+					continue
+				}
+				curr := make(map[string]string, len(p.Members))
+				var joined []string
+				for _, m := range p.Members {
+					curr[m.AccountID] = m.OnlineID
+					if prevMembers != nil {
+						if _, existed := prevMembers[m.AccountID]; !existed && m.OnlineID != "" {
+							joined = append(joined, m.OnlineID)
+						}
+					}
+				}
+				changed := prevMembers == nil || len(curr) != len(prevMembers) || len(joined) > 0
+				prevMembers = curr
+				if changed {
+					updated := p
+					s.mu.Lock()
+					if s.activeParty != nil && s.activeParty.ID == updated.ID {
+						s.activeParty = &updated
+					}
+					s.mu.Unlock()
+					summary := ""
+					if len(joined) > 0 {
+						summary = strings.Join(joined, ", ") + " joined your party"
+					}
+					s.Broadcast(map[string]any{
+						"type":        "party_updated",
+						"partyId":     updated.ID,
+						"summary":     summary,
+						"activeParty": updated,
+					})
+				}
+				break
+			}
+		}
+	}
 }
 
 func (s *Server) Close() {

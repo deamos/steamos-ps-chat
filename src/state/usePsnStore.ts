@@ -44,6 +44,8 @@ export function usePsnStore() {
       updateState((prev) => applyPsnEvent(prev, ev));
       if (ev.type === "auth_changed" && ev.authenticated) {
         void refresh();
+      } else if (ev.type === "party_updated" && ev.summary) {
+        toaster.toast({ title: "PS5 Party", body: ev.summary });
       } else if (ev.type === "party_invite") {
         toaster.toast({ title: "PS5 Party Invite", body: ev.summary ?? "New party invitation received" });
       } else if (ev.type === "rejoin_available") {

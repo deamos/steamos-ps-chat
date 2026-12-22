@@ -303,16 +303,16 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		if state == webrtc.ICEConnectionStateFailed {
-			var patched, okCnt, errCnt, rxCnt int64
-			var dst string
+			var patched, okCnt, errCnt, rxCnt, rxReq, rxDtls int64
 			if gNet != nil {
 				patched = gNet.PatchedCount()
 				okCnt = gNet.StunOKCount()
 				errCnt = gNet.StunErrCount()
 				rxCnt = gNet.RxTotalCount()
-				dst = gNet.LastPatchedDst()
+				rxReq = gNet.RxReqCount()
+				rxDtls = gNet.RxDtlsCount()
 			}
-			e.handleICEFailed(partyID, fmt.Sprintf("ICE failed (l=%d r=%d g=%d ok=%d err=%d rx=%d dst=%s)", localCands, remoteCands, patched, okCnt, errCnt, rxCnt, dst))
+			e.handleICEFailed(partyID, fmt.Sprintf("ICE failed (l=%d r=%d g=%d ok=%d err=%d rx=%d req=%d dtls=%d)", localCands, remoteCands, patched, okCnt, errCnt, rxCnt, rxReq, rxDtls))
 		}
 	})
 

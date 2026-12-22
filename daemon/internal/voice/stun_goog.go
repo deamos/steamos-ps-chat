@@ -82,6 +82,8 @@ type googNet struct {
 	stunOK       atomic.Int64
 	stunErr      atomic.Int64
 	rxTotal      atomic.Int64
+	rxReq        atomic.Int64
+	rxDtls       atomic.Int64
 	lastPatched  string
 }
 
@@ -109,6 +111,8 @@ func (g *googNet) PatchedCount() int64 { return g.patched.Load() }
 func (g *googNet) StunOKCount() int64  { return g.stunOK.Load() }
 func (g *googNet) StunErrCount() int64 { return g.stunErr.Load() }
 func (g *googNet) RxTotalCount() int64 { return g.rxTotal.Load() }
+func (g *googNet) RxReqCount() int64   { return g.rxReq.Load() }
+func (g *googNet) RxDtlsCount() int64  { return g.rxDtls.Load() }
 func (g *googNet) LastPatchedDst() string {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -122,7 +126,11 @@ func (g *googNet) recordInbound(p []byte) {
 			g.stunOK.Add(1)
 		} else if p[0] == 0x01 && p[1] == 0x11 {
 			g.stunErr.Add(1)
+		} else if p[0] == 0x00 && p[1] == 0x01 {
+			g.rxReq.Add(1)
 		}
+	} else if len(p) > 0 && p[0] >= 20 && p[0] <= 63 {
+		g.rxDtls.Add(1)
 	}
 }
 
