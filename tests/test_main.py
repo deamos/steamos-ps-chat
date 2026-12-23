@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import sys
+import tempfile
 import types
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -120,6 +122,54 @@ class TestMainSupervisor(unittest.IsolatedAsyncioTestCase):
         with patch.object(plugin, "_call", side_effect=fake_call):
             await plugin.join_party("../auth/signout")
             self.assertEqual(seen_paths[0], "/parties/..%2Fauth%2Fsignout/join")
+
+    async def test_main_sweeps_stale_runtime_daemon_copies(self):
+        import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_dir = os.path.join(tmp, "plugin")
+            runtime_dir = os.path.join(tmp, "runtime")
+            os.makedirs(os.path.join(plugin_dir, "bin"), exist_ok=True)
+            os.makedirs(runtime_dir, exist_ok=True)
+
+            src_bin = os.path.join(plugin_dir, "bin", "ps-chat-daemon")
+            with open(src_bin, "wb") as f:
+                f.write(b"fake-daemon")
+
+            stale1 = os.path.join(runtime_dir, "ps-chat-daemon-11111")
+            stale2 = os.path.join(runtime_dir, "ps5-chat-daemon-22222")
+            keep = os.path.join(runtime_dir, "other-data.json")
+            for p in (stale1, stale2, keep):
+                with open(p, "w") as f:
+                    f.write("x")
+
+            self.decky.DECKY_PLUGIN_DIR = plugin_dir
+            self.decky.DECKY_PLUGIN_RUNTIME_DIR = runtime_dir
+
+            class FakeProc:
+                def __init__(self):
+                    self.stdout = self
+                    self.returncode = None
+
+                async def readline(self):
+                    return b'{"port": 45124}\n'
+
+                def terminate(self):
+                    self.returncode = 0
+
+                async def wait(self):
+                    return 0
+
+            plugin = main.Plugin()
+            with patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=FakeProc())), \
+                 patch.object(plugin, "_start_ws_listener", new=AsyncMock()):
+                await plugin._main()
+                self.assertFalse(os.path.exists(stale1))
+                self.assertFalse(os.path.exists(stale2))
+                self.assertTrue(os.path.exists(keep))
+                self.assertTrue(os.path.exists(os.path.join(runtime_dir, f"ps-chat-daemon-{os.getpid()}")))
+                await plugin._unload()
+                self.assertFalse(os.path.exists(os.path.join(runtime_dir, f"ps-chat-daemon-{os.getpid()}")))
 
 
 if __name__ == "__main__":

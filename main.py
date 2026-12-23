@@ -37,6 +37,16 @@ class Plugin:
         binary = src_binary
         if os.path.exists(src_binary):
             os.makedirs(runtime_dir, exist_ok=True)
+            # Sweep any stale daemon copies left behind by crashes, reboots, or updates.
+            try:
+                for entry in os.listdir(runtime_dir):
+                    if entry.startswith(("ps-chat-daemon-", "ps5-chat-daemon-")):
+                        try:
+                            os.remove(os.path.join(runtime_dir, entry))
+                        except OSError:
+                            pass
+            except OSError:
+                pass
             runtime_bin = os.path.join(runtime_dir, f"ps-chat-daemon-{os.getpid()}")
             shutil.copy2(src_binary, runtime_bin)
             os.chmod(runtime_bin, 0o755)
