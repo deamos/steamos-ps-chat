@@ -209,6 +209,7 @@ const Content: React.FC = () => {
       {tab === "friends" && (
         <FriendsPane
           friends={state.friends}
+          activeParty={state.activeParty}
           onOpenChat={handleOpenFriendChat}
           onRefresh={refresh}
         />

@@ -276,3 +276,59 @@ func TestIPCPersistsDisconnectedAndSignedOutStateAcrossRestart(t *testing.T) {
 		t.Fatalf("expected restarted server after signout to stay logged out")
 	}
 }
+
+func TestIPCInviteToParty(t *testing.T) {
+	var invited []string
+	var invitePath string
+	psnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		invitePath = r.URL.Path
+		var body struct {
+			Invitations []struct {
+				To struct {
+					AccountID string `json:"accountId"`
+				} `json:"to"`
+			} `json:"invitations"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, inv := range body.Invitations {
+			invited = append(invited, inv.To.AccountID)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer psnSrv.Close()
+
+	v, err := vault.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("vault.New: %v", err)
+	}
+	_ = v.Save(vault.Credentials{AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour)})
+	hc := psn.NewHTTPClient(psnSrv.Client())
+	am := psn.NewAuthManager(v, hc, psnSrv.URL)
+	sc := psn.NewSocialClient(am, hc, psnSrv.URL)
+	pw := audio.NewPipeWireBridge(nil)
+	ve := voice.NewEngine(voice.EngineConfig{AudioBridge: pw, Signaler: voice.NewStubSignaler()})
+	t.Cleanup(func() { _ = ve.Close() })
+
+	srv := ipc.NewServer(ipc.Deps{Secret: "sec", Auth: am, Social: sc, Voice: ve, Audio: pw})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/parties/party-abc/invite", strings.NewReader(`{"accountIds":["333","444"]}`))
+	req.Header.Set("Authorization", "Bearer sec")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /parties/party-abc/invite: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, body = %s", resp.StatusCode, string(body))
+	}
+	if invitePath != "/api/sessionManager/v2/partySessions/party-abc/invitations" {
+		t.Fatalf("invitePath = %q", invitePath)
+	}
+	if len(invited) != 2 || invited[0] != "333" || invited[1] != "444" {
+		t.Fatalf("invited = %+v, want [333 444]", invited)
+	}
+}

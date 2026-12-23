@@ -26,6 +26,10 @@ export const api = {
     PartySummary
   >("create_party"),
   joinParty: callable<[partyId: string], PartySummary>("join_party"),
+  inviteToParty: callable<
+    [partyId: string, accountIds: string[]],
+    { ok?: boolean; error?: string }
+  >("invite_to_party"),
   leaveParty: callable<[], { ok: boolean }>("leave_party"),
   respondInvite: callable<
     [inviteId: string, accept: boolean, partyId: string],

@@ -543,15 +543,7 @@ func (s *SocialClient) CreateParty(ctx context.Context, name string, open bool, 
 	}
 
 	if len(inviteAccountIDs) > 0 {
-		invList := make([]map[string]any, 0, len(inviteAccountIDs))
-		for _, id := range inviteAccountIDs {
-			invList = append(invList, map[string]any{"to": map[string]string{"accountId": id}})
-		}
-		invPath := fmt.Sprintf("%s/%s/invitations", epPartySessions, url.PathEscape(sessionID))
-		_, _ = s.authedJSON(ctx, http.MethodPost, invPath, map[string]any{
-			"invitations":    invList,
-			"invitationType": "NORMAL",
-		}, nil)
+		_ = s.InviteToParty(ctx, sessionID, inviteAccountIDs)
 	}
 
 	return PartySummary{
@@ -561,6 +553,29 @@ func (s *SocialClient) CreateParty(ctx context.Context, name string, open bool, 
 		MaxMembers: 16,
 		Members:    []PartyMember{},
 	}, nil
+}
+
+func (s *SocialClient) InviteToParty(ctx context.Context, partyID string, accountIDs []string) error {
+	partyID = strings.TrimSpace(partyID)
+	if partyID == "" {
+		return fmt.Errorf("psn: missing partySessionId")
+	}
+	invList := make([]map[string]any, 0, len(accountIDs))
+	for _, id := range accountIDs {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			invList = append(invList, map[string]any{"to": map[string]string{"accountId": id}})
+		}
+	}
+	if len(invList) == 0 {
+		return fmt.Errorf("psn: no accountIds to invite")
+	}
+	invPath := fmt.Sprintf("%s/%s/invitations", epPartySessions, url.PathEscape(partyID))
+	_, err := s.authedJSON(ctx, http.MethodPost, invPath, map[string]any{
+		"invitations":    invList,
+		"invitationType": "NORMAL",
+	}, nil)
+	return err
 }
 
 func (s *SocialClient) JoinParty(ctx context.Context, partyID string) (PartySummary, error) {

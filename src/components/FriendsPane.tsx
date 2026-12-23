@@ -1,17 +1,54 @@
 import { Focusable, PanelSection, PanelSectionRow } from "@decky/ui";
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { Friend } from "../types";
+import type { Friend, PartySummary } from "../types";
 import { FocusItem } from "./FocusItem";
 
 interface FriendsPaneProps {
   friends: Friend[];
+  activeParty?: PartySummary;
   onOpenChat: (friend: Friend) => void;
   onRefresh: () => void | Promise<void>;
 }
 
-export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, onRefresh }) => {
+export const FriendsPane: React.FC<FriendsPaneProps> = ({
+  friends,
+  activeParty,
+  onOpenChat,
+  onRefresh,
+}) => {
   const [refreshing, setRefreshing] = useState(false);
+  const [invitingId, setInvitingId] = useState<string | null>(null);
+  const [invitedIds, setInvitedIds] = useState<Record<string, boolean>>({});
+  const [inviteError, setInviteError] = useState("");
+
+  const activeMemberIds = useMemo(() => {
+    const ids = new Set<string>();
+    const names = new Set<string>();
+    for (const m of activeParty?.members ?? []) {
+      if (m.accountId) ids.add(m.accountId);
+      if (m.onlineId) names.add(m.onlineId.toLowerCase());
+    }
+    return { ids, names };
+  }, [activeParty]);
+
+  const handleInvite = async (friend: Friend) => {
+    if (!activeParty || !friend.accountId || invitingId) return;
+    setInvitingId(friend.accountId);
+    setInviteError("");
+    try {
+      const res = await api.inviteToParty(activeParty.partySessionId, [friend.accountId]);
+      if (res?.error) {
+        setInviteError(res.error);
+      } else {
+        setInvitedIds((prev) => ({ ...prev, [friend.accountId]: true }));
+      }
+    } catch (e) {
+      setInviteError(String(e));
+    } finally {
+      setInvitingId(null);
+    }
+  };
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -56,6 +93,13 @@ export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, o
           </FocusItem>
         </Focusable>
       </PanelSectionRow>
+      {inviteError && (
+        <PanelSectionRow>
+          <div style={{ fontSize: "10px", color: "#ff6b6b", wordBreak: "break-word" }}>
+            Invite failed: {inviteError}
+          </div>
+        </PanelSectionRow>
+      )}
       {friends.length === 0 ? (
         <PanelSectionRow>
           <div style={{ fontSize: "12px", opacity: 0.65 }}>No friends online right now.</div>
@@ -166,7 +210,33 @@ export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, o
                 >
                   Msg
                 </FocusItem>
-                {f.inParty && f.partyId && (
+                {activeParty &&
+                  f.accountId &&
+                  !activeMemberIds.ids.has(f.accountId) &&
+                  !activeMemberIds.names.has((f.onlineId || "").toLowerCase()) && (
+                    <FocusItem
+                      onActivate={() => void handleInvite(f)}
+                      style={{
+                        background: invitedIds[f.accountId]
+                          ? "rgba(31,111,67,0.65)"
+                          : "rgba(35,134,54,0.45)",
+                        color: "#fff",
+                        borderRadius: "6px",
+                        padding: "5px 9px",
+                        fontSize: "10px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                      focusedStyle={{ background: "#238636" }}
+                    >
+                      {invitingId === f.accountId
+                        ? "..."
+                        : invitedIds[f.accountId]
+                          ? "Invited"
+                          : "Invite"}
+                    </FocusItem>
+                  )}
+                {f.inParty && f.partyId && (!activeParty || f.partyId !== activeParty.partySessionId) && (
                   <FocusItem
                     onActivate={async () => {
                       await api.joinParty(f.partyId!);

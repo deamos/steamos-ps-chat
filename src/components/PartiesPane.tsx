@@ -41,6 +41,9 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
   const [selectedFriends, setSelectedFriends] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [showInviteFriends, setShowInviteFriends] = useState(false);
+  const [invitingId, setInvitingId] = useState<string | null>(null);
+  const [invitedIds, setInvitedIds] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
 
   const handleRefreshParties = async () => {
@@ -66,6 +69,38 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
     () => openParties.filter((p) => !activeParty || p.partySessionId !== activeParty.partySessionId),
     [openParties, activeParty]
   );
+
+  const invitableFriends = useMemo(() => {
+    if (!activeParty) return [];
+    const memberIds = new Set(activeParty.members.map((m) => m.accountId).filter(Boolean));
+    const memberNames = new Set(
+      activeParty.members.map((m) => (m.onlineId || "").toLowerCase()).filter(Boolean)
+    );
+    return friends.filter(
+      (f) =>
+        f.accountId &&
+        !memberIds.has(f.accountId) &&
+        !memberNames.has((f.onlineId || "").toLowerCase())
+    );
+  }, [activeParty, friends]);
+
+  const handleInviteFriend = async (friend: Friend) => {
+    if (!activeParty || !friend.accountId || invitingId) return;
+    setInvitingId(friend.accountId);
+    setError("");
+    try {
+      const res = await api.inviteToParty(activeParty.partySessionId, [friend.accountId]);
+      if (res?.error) {
+        setError(res.error);
+      } else {
+        setInvitedIds((prev) => ({ ...prev, [friend.accountId]: true }));
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setInvitingId(null);
+    }
+  };
 
   const toggleFriend = (accountId: string) => {
     setSelectedFriends((prev) =>
@@ -270,6 +305,92 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
               })}
             </div>
           </PanelSectionRow>
+
+          {invitableFriends.length > 0 && (
+            <PanelSectionRow>
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px", width: "100%" }}>
+                <Focusable
+                  flow-children="horizontal"
+                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}
+                >
+                  <span style={{ fontSize: "11px", fontWeight: 600, opacity: 0.78 }}>
+                    Invite Friends ({invitableFriends.length})
+                  </span>
+                  <FocusItem
+                    onActivate={() => setShowInviteFriends((v) => !v)}
+                    style={{
+                      background: "rgba(255,255,255,0.12)",
+                      color: "#fff",
+                      borderRadius: "6px",
+                      padding: "3px 9px",
+                      fontSize: "10px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                    focusedStyle={{ background: "#0070d1" }}
+                  >
+                    {showInviteFriends ? "Hide" : "+ Invite"}
+                  </FocusItem>
+                </Focusable>
+                {showInviteFriends && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px", width: "100%" }}>
+                    {invitableFriends.map((f) => (
+                      <Focusable
+                        key={f.accountId}
+                        flow-children="horizontal"
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "8px",
+                          padding: "4px 6px",
+                          borderRadius: "6px",
+                          background: "rgba(255,255,255,0.05)",
+                          width: "100%",
+                          boxSizing: "border-box",
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: "11px",
+                            flex: 1,
+                            minWidth: 0,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {f.onlineId}
+                        </span>
+                        <FocusItem
+                          onActivate={() => void handleInviteFriend(f)}
+                          style={{
+                            background: invitedIds[f.accountId]
+                              ? "rgba(31,111,67,0.65)"
+                              : "rgba(35,134,54,0.45)",
+                            color: "#fff",
+                            borderRadius: "6px",
+                            padding: "3px 9px",
+                            fontSize: "10px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            flexShrink: 0,
+                          }}
+                          focusedStyle={{ background: "#238636" }}
+                        >
+                          {invitingId === f.accountId
+                            ? "..."
+                            : invitedIds[f.accountId]
+                              ? "Invited"
+                              : "Invite"}
+                        </FocusItem>
+                      </Focusable>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </PanelSectionRow>
+          )}
 
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={onLeave}>

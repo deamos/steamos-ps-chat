@@ -193,6 +193,13 @@ class Plugin:
     async def join_party(self, party_id: str) -> Dict[str, Any]:
         return await self._call("POST", f"/parties/{urllib.parse.quote(party_id, safe='')}/join", {})
 
+    async def invite_to_party(self, party_id: str, account_ids: List[str]) -> Dict[str, Any]:
+        return await self._call(
+            "POST",
+            f"/parties/{urllib.parse.quote(party_id, safe='')}/invite",
+            {"accountIds": account_ids},
+        )
+
     async def leave_party(self) -> Dict[str, Any]:
         return await self._call("POST", "/parties/leave", {})
 

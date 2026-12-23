@@ -333,6 +333,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /presence", s.handlePresence)
 	mux.HandleFunc("POST /parties", s.handleCreateParty)
 	mux.HandleFunc("POST /parties/{id}/join", s.handleJoinParty)
+	mux.HandleFunc("POST /parties/{id}/invite", s.handleInviteToParty)
 	mux.HandleFunc("POST /parties/leave", s.handleLeaveParty)
 	mux.HandleFunc("POST /invites/{id}/respond", s.handleRespondInvite)
 	mux.HandleFunc("GET /chats/{id}/messages", s.handleGetMessages)
@@ -678,6 +679,26 @@ func (s *Server) handleJoinParty(w http.ResponseWriter, r *http.Request) {
 		_ = s.deps.Voice.Join(r.Context(), party.ID)
 	}
 	writeJSON(w, http.StatusOK, party)
+}
+
+func (s *Server) handleInviteToParty(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		AccountIDs []string `json:"accountIds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.AccountIDs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing accountIds"})
+		return
+	}
+	if s.deps.Social == nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "social client unavailable"})
+		return
+	}
+	if err := s.deps.Social.InviteToParty(r.Context(), id, body.AccountIDs); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleLeaveParty(w http.ResponseWriter, r *http.Request) {
