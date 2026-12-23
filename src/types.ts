@@ -82,6 +82,7 @@ export interface VoiceState {
   audioMixBalance: number;
   rejoinPartyId?: string;
   lastError?: string;
+  debugStatus?: string;
   participants: ParticipantVoiceState[];
 }
 
@@ -101,6 +102,7 @@ export interface QRSessionInfo {
 
 export interface AppState {
   authenticated: boolean;
+  disconnected?: boolean;
   settingsFilePath?: string;
   me?: SelfProfile;
   activeParty?: PartySummary;
@@ -117,8 +119,10 @@ export interface PsnEvent {
   type: string;
   groupId?: string;
   partyId?: string;
+  sender?: string;
   summary?: string;
   authenticated?: boolean;
+  disconnected?: boolean;
   onlineStatus?: OnlineStatus;
   activeParty?: PartySummary;
   voice?: VoiceState;

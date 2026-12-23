@@ -48,7 +48,7 @@ func TestSendMessageAndStartGroupVoice(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/gamingLoungeGroups/v1/members/me/groups/grp-1/threads/grp-1/messages":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/gamingLoungeGroups/v1/groups/grp-1/threads/grp-1/messages":
 			var payload map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&payload)
 			sentBody, _ = payload["body"].(string)
@@ -82,5 +82,117 @@ func TestSendMessageAndStartGroupVoice(t *testing.T) {
 	}
 	if party.ID != "p-grp-1" || party.Name != "Squad Group" {
 		t.Fatalf("party = %+v", party)
+	}
+}
+
+func TestGetMessagesUsesPreviousCursorAndReachedEndOfPage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("before") == "1#old-100" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messages":         []map[string]any{{"messageUid": "1#old-50", "senderOnlineId": "Alex_PS5", "messageType": 1, "body": "Earlier"}},
+				"previous":         "1#old-50",
+				"next":             "1#old-50",
+				"reachedEndOfPage": true,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"messages":         []map[string]any{{"messageUid": "1#new-200", "senderOnlineId": "Alex_PS5", "messageType": 1, "body": "Latest"}},
+			"previous":         "1#old-100",
+			"next":             "1#new-200",
+			"reachedEndOfPage": false,
+		})
+	}))
+	defer srv.Close()
+
+	am := seedAuthManager(t, srv)
+	cc := psn.NewChatClient(am, psn.NewHTTPClient(srv.Client()), srv.URL)
+
+	p1, err := cc.GetMessages(context.Background(), "grp-1", "", 30)
+	if err != nil {
+		t.Fatalf("page1: %v", err)
+	}
+	if p1.NextCursor != "1#old-100" {
+		t.Fatalf("page1.NextCursor = %q, want 1#old-100", p1.NextCursor)
+	}
+
+	p2, err := cc.GetMessages(context.Background(), "grp-1", p1.NextCursor, 30)
+	if err != nil {
+		t.Fatalf("page2: %v", err)
+	}
+	if p2.NextCursor != "" {
+		t.Fatalf("expected empty NextCursor when reachedEndOfPage=true, got %q", p2.NextCursor)
+	}
+}
+
+func TestCreateDMGroup(t *testing.T) {
+	var invited string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/gamingLoungeGroups/v1/groups" {
+			var body struct {
+				Invitees []struct {
+					AccountID string `json:"accountId"`
+				} `json:"invitees"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body.Invitees) == 1 {
+				invited = body.Invitees[0].AccountID
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"groupId": "dm-grp-42"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	am := seedAuthManager(t, srv)
+	cc := psn.NewChatClient(am, psn.NewHTTPClient(srv.Client()), srv.URL)
+
+	gid, err := cc.CreateDMGroup(context.Background(), "999888777")
+	if err != nil {
+		t.Fatalf("CreateDMGroup: %v", err)
+	}
+	if gid != "dm-grp-42" || invited != "999888777" {
+		t.Fatalf("got gid=%q invited=%q", gid, invited)
+	}
+}
+
+func TestListThreadsExtractsMemberAccountIDsAndPartySessionID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"groups": []map[string]any{
+				{
+					"groupId": "grp-dm-1",
+					"members": []map[string]any{
+						{"accountId": "111", "onlineId": "MeUser"},
+						{"accountId": "222", "onlineId": "FriendUser"},
+					},
+					"partySessions": []map[string]any{
+						{"partySessionId": "ps-existing-99"},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	am := seedAuthManager(t, srv)
+	cc := psn.NewChatClient(am, psn.NewHTTPClient(srv.Client()), srv.URL)
+
+	threads, err := cc.ListThreads(context.Background())
+	if err != nil {
+		t.Fatalf("ListThreads: %v", err)
+	}
+	if len(threads) != 1 {
+		t.Fatalf("len(threads) = %d, want 1", len(threads))
+	}
+	th := threads[0]
+	if th.PartySessionID != "ps-existing-99" || !th.HasVoice {
+		t.Fatalf("PartySessionID=%q HasVoice=%v", th.PartySessionID, th.HasVoice)
+	}
+	if len(th.MemberAccountIDs) != 2 || th.MemberAccountIDs[0] != "111" || th.MemberAccountIDs[1] != "222" {
+		t.Fatalf("MemberAccountIDs = %+v", th.MemberAccountIDs)
 	}
 }

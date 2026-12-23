@@ -12,23 +12,56 @@ import (
 const SettingsFileName = "settings.json"
 
 type SettingsFile struct {
-	NPSSO string `json:"npsso"`
+	NPSSO        string `json:"npsso"`
+	Disconnected bool   `json:"disconnected,omitempty"`
+	LoggedOut    bool   `json:"loggedOut,omitempty"`
 }
 
 func SettingsFilePath(dir string) string {
 	return filepath.Join(dir, SettingsFileName)
 }
 
-func WriteSettingsTemplate(dir, npsso string) error {
+func ReadSettingsFile(dir string) (SettingsFile, error) {
+	if dir == "" {
+		return SettingsFile{}, nil
+	}
+	raw, err := os.ReadFile(SettingsFilePath(dir))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return SettingsFile{}, nil
+		}
+		return SettingsFile{}, err
+	}
+	var cfg SettingsFile
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return SettingsFile{}, err
+	}
+	return cfg, nil
+}
+
+func UpdateSettingsFile(dir string, mutate func(*SettingsFile)) error {
+	if dir == "" {
+		return nil
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(SettingsFile{NPSSO: npsso}, "", "  ")
+	cfg, _ := ReadSettingsFile(dir)
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
 	return os.WriteFile(SettingsFilePath(dir), raw, 0o600)
+}
+
+func WriteSettingsTemplate(dir, npsso string) error {
+	return UpdateSettingsFile(dir, func(cfg *SettingsFile) {
+		cfg.NPSSO = npsso
+	})
 }
 
 // TryAuthFromSettingsFile ensures <dir>/settings.json exists and, if it contains
@@ -52,6 +85,9 @@ func (a *AuthManager) TryAuthFromSettingsFile(ctx context.Context, dir string) (
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return false, nil
 	}
+	if cfg.Disconnected {
+		return false, nil
+	}
 	npsso := strings.TrimSpace(cfg.NPSSO)
 	if npsso == "" {
 		return false, nil
@@ -67,5 +103,9 @@ func (a *AuthManager) TryAuthFromSettingsFile(ctx context.Context, dir string) (
 	if _, err := a.ExchangeNPSSO(ctx, npsso); err != nil {
 		return false, err
 	}
+	_ = UpdateSettingsFile(dir, func(c *SettingsFile) {
+		c.LoggedOut = false
+		c.Disconnected = false
+	})
 	return true, nil
 }

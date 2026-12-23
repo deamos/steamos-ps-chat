@@ -58,13 +58,15 @@ type PartyInvite struct {
 }
 
 type ChatThread struct {
-	GroupID      string   `json:"groupId"`
-	GroupName    string   `json:"groupName"`
-	Members      []string `json:"members"`
-	LastMessage  string   `json:"lastMessage,omitempty"`
-	LastModified string   `json:"lastModified,omitempty"`
-	UnreadCount  int      `json:"unreadCount"`
-	HasVoice     bool     `json:"hasVoice"`
+	GroupID          string   `json:"groupId"`
+	GroupName        string   `json:"groupName"`
+	Members          []string `json:"members"`
+	MemberAccountIDs []string `json:"memberAccountIds,omitempty"`
+	LastMessage      string   `json:"lastMessage,omitempty"`
+	LastModified     string   `json:"lastModified,omitempty"`
+	UnreadCount      int      `json:"unreadCount"`
+	HasVoice         bool     `json:"hasVoice"`
+	PartySessionID   string   `json:"partySessionId,omitempty"`
 }
 
 type ChatMessage struct {

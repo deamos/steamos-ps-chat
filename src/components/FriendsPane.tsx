@@ -1,5 +1,5 @@
 import { Focusable, PanelSection, PanelSectionRow } from "@decky/ui";
-import React from "react";
+import React, { useState } from "react";
 import { api } from "../api/client";
 import type { Friend } from "../types";
 import { FocusItem } from "./FocusItem";
@@ -7,12 +7,55 @@ import { FocusItem } from "./FocusItem";
 interface FriendsPaneProps {
   friends: Friend[];
   onOpenChat: (friend: Friend) => void;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
 }
 
 export const FriendsPane: React.FC<FriendsPaneProps> = ({ friends, onOpenChat, onRefresh }) => {
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.resolve(onRefresh());
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   return (
-    <PanelSection title={`Online Friends (${friends.length})`}>
+    <PanelSection>
+      <PanelSectionRow>
+        <Focusable
+          flow-children="horizontal"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            width: "100%",
+            paddingBottom: "2px",
+          }}
+        >
+          <span style={{ fontSize: "12px", fontWeight: 700, textTransform: "uppercase", opacity: 0.78 }}>
+            Online Friends ({friends.length})
+          </span>
+          <FocusItem
+            onActivate={() => void handleRefresh()}
+            style={{
+              background: refreshing ? "rgba(0,112,209,0.5)" : "rgba(255,255,255,0.12)",
+              color: "#fff",
+              borderRadius: "6px",
+              padding: "3px 9px",
+              fontSize: "10px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+            focusedStyle={{ background: "#0070d1" }}
+          >
+            {refreshing ? "Refreshing..." : "↻ Refresh"}
+          </FocusItem>
+        </Focusable>
+      </PanelSectionRow>
       {friends.length === 0 ? (
         <PanelSectionRow>
           <div style={{ fontSize: "12px", opacity: 0.65 }}>No friends online right now.</div>

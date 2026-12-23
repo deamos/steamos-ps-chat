@@ -3,6 +3,7 @@ import type { AppState, OnlineStatus, PartyInvite, PsnEvent } from "../types";
 export function createInitialState(): AppState {
   return {
     authenticated: false,
+    disconnected: false,
     onlineStatus: "online",
     presenceWriteDegraded: false,
     friends: [],
@@ -25,6 +26,7 @@ export function normalizeAppState(raw: Partial<AppState> | null | undefined): Ap
   const rawVoice = raw.voice && typeof raw.voice === "object" ? raw.voice : base.voice;
   return {
     authenticated: Boolean(raw.authenticated),
+    disconnected: Boolean(raw.disconnected),
     settingsFilePath: raw.settingsFilePath,
     me: raw.me && typeof raw.me === "object" ? raw.me : undefined,
     activeParty:
@@ -96,6 +98,23 @@ export function applyPsnEvent(state: AppState, ev: PsnEvent): AppState {
       return {
         ...state,
         authenticated: true,
+        disconnected: false,
+      };
+    case "connection_changed":
+      return {
+        ...state,
+        disconnected: Boolean(ev.disconnected),
+        ...(ev.disconnected
+          ? {
+              activeParty: undefined,
+              voice: {
+                ...state.voice,
+                connected: false,
+                partyId: undefined,
+                participants: [],
+              },
+            }
+          : {}),
       };
     case "presence_changed":
       return {
@@ -132,6 +151,19 @@ export function applyPsnEvent(state: AppState, ev: PsnEvent): AppState {
         activeParty: {
           ...ev.activeParty,
           members: Array.isArray(ev.activeParty.members) ? ev.activeParty.members : [],
+        },
+      };
+    case "party_left":
+      return {
+        ...state,
+        activeParty: undefined,
+        voice: {
+          ...state.voice,
+          connected: false,
+          partyId: undefined,
+          selfSpeaking: false,
+          selfMicLevel: 0,
+          participants: [],
         },
       };
     case "rejoin_available":

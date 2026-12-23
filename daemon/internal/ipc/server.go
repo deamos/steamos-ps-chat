@@ -30,6 +30,7 @@ type Deps struct {
 
 type AppState struct {
 	Authenticated         bool               `json:"authenticated"`
+	Disconnected          bool               `json:"disconnected"`
 	SettingsFilePath      string             `json:"settingsFilePath,omitempty"`
 	Me                    *psn.SelfProfile   `json:"me,omitempty"`
 	ActiveParty           *psn.PartySummary  `json:"activeParty,omitempty"`
@@ -46,10 +47,12 @@ type Server struct {
 	deps Deps
 
 	mu                    sync.RWMutex
+	disconnected          bool
 	onlineStatus          psn.OnlineStatus
 	presenceWriteDegraded bool
 	activeParty           *psn.PartySummary
 	qrServer              *authweb.Server
+	lastSentByGroup       map[string]time.Time
 
 	wsMu      sync.Mutex
 	wsClients map[*websocket.Conn]struct{}
@@ -58,17 +61,29 @@ type Server struct {
 
 func NewServer(deps Deps) *Server {
 	s := &Server{
-		deps:         deps,
-		onlineStatus: psn.StatusOnline,
-		wsClients:    make(map[*websocket.Conn]struct{}),
+		deps:            deps,
+		onlineStatus:    psn.StatusOnline,
+		lastSentByGroup: make(map[string]time.Time),
+		wsClients:       make(map[*websocket.Conn]struct{}),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
+	}
+	if deps.SettingsDir != "" {
+		if cfg, err := psn.ReadSettingsFile(deps.SettingsDir); err == nil {
+			s.disconnected = cfg.Disconnected
+		}
 	}
 	if deps.Voice != nil {
 		go s.forwardVoiceEvents()
 	}
 	return s
+}
+
+func (s *Server) IsDisconnected() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.disconnected
 }
 
 func (s *Server) StartEvents(ctx context.Context) {
@@ -83,12 +98,99 @@ func (s *Server) StartEvents(ctx context.Context) {
 	}
 	// Live active-party roster watcher: detects members joining/leaving every 4s.
 	go s.watchActivePartyRoster(ctx)
+	// Incoming chat message watcher: detects new messages every 6s and broadcasts toast events.
+	go s.watchChatMessages(ctx)
+}
+
+func (s *Server) watchChatMessages(ctx context.Context) {
+	ticker := time.NewTicker(6 * time.Second)
+	defer ticker.Stop()
+	var prevMod map[string]string
+	var myOnlineID string
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.mu.RLock()
+			disc := s.disconnected
+			s.mu.RUnlock()
+			if disc || s.deps.Chat == nil || s.deps.Auth == nil || !s.deps.Auth.IsAuthenticated() {
+				prevMod = nil
+				continue
+			}
+			pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if myOnlineID == "" && s.deps.Social != nil {
+				if me, err := s.deps.Social.GetMyProfile(pollCtx); err == nil && me.OnlineID != "" {
+					myOnlineID = me.OnlineID
+				}
+			}
+			threads, err := s.deps.Chat.ListThreads(pollCtx)
+			if err != nil {
+				cancel()
+				continue
+			}
+			if prevMod == nil {
+				prevMod = make(map[string]string, len(threads))
+				for _, t := range threads {
+					prevMod[t.GroupID] = t.LastModified
+				}
+				cancel()
+				continue
+			}
+			for _, t := range threads {
+				oldMod, existed := prevMod[t.GroupID]
+				prevMod[t.GroupID] = t.LastModified
+				if t.LastModified == "" || (existed && t.LastModified == oldMod) {
+					continue
+				}
+				// Suppress toast if we just sent a message in this thread within the last 10s.
+				s.mu.RLock()
+				recentSelf := time.Since(s.lastSentByGroup[t.GroupID]) < 10*time.Second
+				s.mu.RUnlock()
+				if recentSelf {
+					continue
+				}
+				sender := t.GroupName
+				body := t.LastMessage
+				if page, mErr := s.deps.Chat.GetMessages(pollCtx, t.GroupID, "", 1); mErr == nil && len(page.Messages) > 0 {
+					latest := page.Messages[0]
+					if myOnlineID != "" && strings.EqualFold(latest.SenderOnline, myOnlineID) {
+						continue
+					}
+					if latest.SenderOnline != "" {
+						sender = latest.SenderOnline
+					}
+					if latest.Body != "" {
+						body = latest.Body
+					}
+				}
+				if sender == "" && len(t.Members) > 0 {
+					for _, m := range t.Members {
+						if myOnlineID == "" || !strings.EqualFold(m, myOnlineID) {
+							sender = m
+							break
+						}
+					}
+				}
+				s.Broadcast(map[string]any{
+					"type":    "message",
+					"groupId": t.GroupID,
+					"sender":  sender,
+					"summary": body,
+				})
+			}
+			cancel()
+		}
+	}
 }
 
 func (s *Server) watchActivePartyRoster(ctx context.Context) {
 	ticker := time.NewTicker(4 * time.Second)
 	defer ticker.Stop()
 	var prevMembers map[string]string
+	missCount := 0
 
 	for {
 		select {
@@ -97,9 +199,11 @@ func (s *Server) watchActivePartyRoster(ctx context.Context) {
 		case <-ticker.C:
 			s.mu.RLock()
 			ap := s.activeParty
+			disc := s.disconnected
 			s.mu.RUnlock()
-			if ap == nil || s.deps.Social == nil || s.deps.Auth == nil || !s.deps.Auth.IsAuthenticated() {
+			if disc || ap == nil || s.deps.Social == nil || s.deps.Auth == nil || !s.deps.Auth.IsAuthenticated() {
 				prevMembers = nil
+				missCount = 0
 				continue
 			}
 			pollCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -108,10 +212,13 @@ func (s *Server) watchActivePartyRoster(ctx context.Context) {
 			if err != nil {
 				continue
 			}
+			found := false
 			for _, p := range parties {
 				if p.ID != ap.ID {
 					continue
 				}
+				found = true
+				missCount = 0
 				curr := make(map[string]string, len(p.Members))
 				var joined []string
 				for _, m := range p.Members {
@@ -143,6 +250,29 @@ func (s *Server) watchActivePartyRoster(ctx context.Context) {
 					})
 				}
 				break
+			}
+			if !found {
+				missCount++
+				if missCount >= 2 {
+					missCount = 0
+					prevMembers = nil
+					s.mu.Lock()
+					if s.activeParty != nil && s.activeParty.ID == ap.ID {
+						s.activeParty = nil
+					}
+					s.mu.Unlock()
+					if s.deps.Voice != nil {
+						go func() {
+							bgCtx, c := context.WithTimeout(context.Background(), 4*time.Second)
+							defer c()
+							_ = s.deps.Voice.Leave(bgCtx)
+						}()
+					}
+					s.Broadcast(map[string]any{
+						"type":    "party_left",
+						"partyId": ap.ID,
+					})
+				}
 			}
 		}
 	}
@@ -198,6 +328,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /auth/qr/start", s.handleQRStart)
 	mux.HandleFunc("POST /auth/npsso", s.handleNPSSO)
 	mux.HandleFunc("POST /auth/signout", s.handleSignOut)
+	mux.HandleFunc("POST /connection/disconnect", s.handleDisconnect)
+	mux.HandleFunc("POST /connection/connect", s.handleConnect)
 	mux.HandleFunc("PUT /presence", s.handlePresence)
 	mux.HandleFunc("POST /parties", s.handleCreateParty)
 	mux.HandleFunc("POST /parties/{id}/join", s.handleJoinParty)
@@ -205,6 +337,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /invites/{id}/respond", s.handleRespondInvite)
 	mux.HandleFunc("GET /chats/{id}/messages", s.handleGetMessages)
 	mux.HandleFunc("POST /chats/{id}/messages", s.handleSendMessage)
+	mux.HandleFunc("POST /chats/dm", s.handleCreateDM)
 	mux.HandleFunc("POST /chats/{id}/voice", s.handleStartGroupVoice)
 	mux.HandleFunc("POST /voice/controls", s.handleVoiceControls)
 	mux.HandleFunc("POST /audio/mix", s.handleAudioMix)
@@ -235,13 +368,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Auth != nil && !s.deps.Auth.IsAuthenticated() && s.deps.SettingsDir != "" {
+	if s.deps.Auth != nil && !s.deps.Auth.IsAuthenticated() && !s.IsDisconnected() && s.deps.SettingsDir != "" {
 		_, _ = s.deps.Auth.TryAuthFromSettingsFile(r.Context(), s.deps.SettingsDir)
 	}
 
 	s.mu.RLock()
 	st := AppState{
 		Authenticated:         s.deps.Auth != nil && s.deps.Auth.IsAuthenticated(),
+		Disconnected:          s.disconnected,
 		ActiveParty:           s.activeParty,
 		OnlineStatus:          s.onlineStatus,
 		PresenceWriteDegraded: s.presenceWriteDegraded,
@@ -261,21 +395,76 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	if st.Voice.Participants == nil {
 		st.Voice.Participants = []voice.ParticipantState{}
 	}
-	if st.Authenticated && s.deps.Social != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	if st.Authenticated && !st.Disconnected && s.deps.Social != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		if me, err := s.deps.Social.GetMyProfile(ctx); err == nil && me.OnlineID != "" {
-			st.Me = &me
-			st.OnlineStatus = me.OnlineStatus
+		var (
+			wg        sync.WaitGroup
+			fetchMu   sync.Mutex
+			myProfile *psn.SelfProfile
+			friends   []psn.Friend
+			parties   []psn.PartySummary
+			invites   []psn.PartyInvite
+			threads   []psn.ChatThread
+		)
+
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			if me, err := s.deps.Social.GetMyProfile(ctx); err == nil && me.OnlineID != "" {
+				fetchMu.Lock()
+				myProfile = &me
+				fetchMu.Unlock()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if f, err := s.deps.Social.ListOnlineFriends(ctx); err == nil && f != nil {
+				fetchMu.Lock()
+				friends = f
+				fetchMu.Unlock()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if p, err := s.deps.Social.ListOpenParties(ctx); err == nil && p != nil {
+				fetchMu.Lock()
+				parties = p
+				fetchMu.Unlock()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if inv, err := s.deps.Social.ListPendingInvites(ctx); err == nil && inv != nil {
+				fetchMu.Lock()
+				invites = inv
+				fetchMu.Unlock()
+			}
+		}()
+		if s.deps.Chat != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if t, err := s.deps.Chat.ListThreads(ctx); err == nil && t != nil {
+					fetchMu.Lock()
+					threads = t
+					fetchMu.Unlock()
+				}
+			}()
 		}
-		if friends, err := s.deps.Social.ListOnlineFriends(ctx); err == nil && friends != nil {
+		wg.Wait()
+
+		if myProfile != nil {
+			st.Me = myProfile
+			st.OnlineStatus = myProfile.OnlineStatus
+		}
+		if friends != nil {
 			st.Friends = friends
 		}
-		if parties, err := s.deps.Social.ListOpenParties(ctx); err == nil && parties != nil {
+		if parties != nil {
 			filtered := make([]psn.PartySummary, 0, len(parties))
 			for _, p := range parties {
 				if st.ActiveParty != nil && p.ID == st.ActiveParty.ID {
-					// Refresh activeParty member list & name from live party data.
 					updated := p
 					st.ActiveParty = &updated
 					continue
@@ -284,13 +473,11 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			}
 			st.OpenParties = filtered
 		}
-		if invites, err := s.deps.Social.ListPendingInvites(ctx); err == nil && invites != nil {
+		if invites != nil {
 			st.PendingInvites = invites
 		}
-		if s.deps.Chat != nil {
-			if threads, err := s.deps.Chat.ListThreads(ctx); err == nil && threads != nil {
-				st.Threads = threads
-			}
+		if threads != nil {
+			st.Threads = threads
 		}
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -310,6 +497,15 @@ func (s *Server) handleQRStart(w http.ResponseWriter, r *http.Request) {
 		OnNPSSO: func(ctx context.Context, npsso string) error {
 			if _, err := s.deps.Auth.ExchangeNPSSO(ctx, npsso); err != nil {
 				return err
+			}
+			s.mu.Lock()
+			s.disconnected = false
+			s.mu.Unlock()
+			if s.deps.SettingsDir != "" {
+				_ = psn.UpdateSettingsFile(s.deps.SettingsDir, func(cfg *psn.SettingsFile) {
+					cfg.LoggedOut = false
+					cfg.Disconnected = false
+				})
 			}
 			s.Broadcast(map[string]any{"type": "auth_changed", "authenticated": true})
 			return nil
@@ -338,6 +534,15 @@ func (s *Server) handleNPSSO(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		return
 	}
+	s.mu.Lock()
+	s.disconnected = false
+	s.mu.Unlock()
+	if s.deps.SettingsDir != "" {
+		_ = psn.UpdateSettingsFile(s.deps.SettingsDir, func(cfg *psn.SettingsFile) {
+			cfg.LoggedOut = false
+			cfg.Disconnected = false
+		})
+	}
 	s.Close()
 	s.Broadcast(map[string]any{"type": "auth_changed", "authenticated": true})
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true})
@@ -347,13 +552,61 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	s.Close()
 	s.mu.Lock()
 	s.activeParty = nil
+	s.disconnected = false
 	s.mu.Unlock()
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Leave(r.Context())
 	}
 	_ = s.deps.Auth.SignOut()
+	if s.deps.SettingsDir != "" {
+		_ = psn.UpdateSettingsFile(s.deps.SettingsDir, func(cfg *psn.SettingsFile) {
+			cfg.NPSSO = ""
+			cfg.LoggedOut = true
+			cfg.Disconnected = false
+		})
+	}
 	s.Broadcast(map[string]any{"type": "auth_changed", "authenticated": false})
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
+}
+
+func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.disconnected = true
+	partyID := ""
+	if s.activeParty != nil {
+		partyID = s.activeParty.ID
+		s.activeParty = nil
+	}
+	s.mu.Unlock()
+	if s.deps.SettingsDir != "" {
+		_ = psn.UpdateSettingsFile(s.deps.SettingsDir, func(cfg *psn.SettingsFile) {
+			cfg.Disconnected = true
+		})
+	}
+	if s.deps.Voice != nil {
+		if partyID == "" {
+			partyID = s.deps.Voice.State().PartyID
+		}
+		_ = s.deps.Voice.Leave(r.Context())
+	}
+	if partyID != "" && s.deps.Social != nil {
+		_ = s.deps.Social.LeaveParty(r.Context(), partyID)
+	}
+	s.Broadcast(map[string]any{"type": "connection_changed", "disconnected": true})
+	writeJSON(w, http.StatusOK, map[string]any{"disconnected": true})
+}
+
+func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.disconnected = false
+	s.mu.Unlock()
+	if s.deps.SettingsDir != "" {
+		_ = psn.UpdateSettingsFile(s.deps.SettingsDir, func(cfg *psn.SettingsFile) {
+			cfg.Disconnected = false
+		})
+	}
+	s.Broadcast(map[string]any{"type": "connection_changed", "disconnected": false})
+	writeJSON(w, http.StatusOK, map[string]any{"disconnected": false})
 }
 
 func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
@@ -435,15 +688,26 @@ func (s *Server) handleLeaveParty(w http.ResponseWriter, r *http.Request) {
 		s.activeParty = nil
 	}
 	s.mu.Unlock()
-	if s.deps.Voice != nil {
-		if partyID == "" {
-			partyID = s.deps.Voice.State().PartyID
+	if s.deps.Voice != nil && partyID == "" {
+		partyID = s.deps.Voice.State().PartyID
+	}
+
+	// Notify UI immediately so Leave Party feels instant, then complete remote HTTP DELETEs asynchronously.
+	s.Broadcast(map[string]any{
+		"type":    "party_left",
+		"partyId": partyID,
+	})
+	go func(pid string) {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if s.deps.Voice != nil {
+			_ = s.deps.Voice.Leave(bgCtx)
 		}
-		_ = s.deps.Voice.Leave(r.Context())
-	}
-	if partyID != "" {
-		_ = s.deps.Social.LeaveParty(r.Context(), partyID)
-	}
+		if pid != "" && s.deps.Social != nil {
+			_ = s.deps.Social.LeaveParty(bgCtx, pid)
+		}
+	}(partyID)
+
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -467,6 +731,22 @@ func (s *Server) handleRespondInvite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleCreateDM(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AccountID string `json:"accountId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.AccountID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing accountId"})
+		return
+	}
+	groupID, err := s.deps.Chat.CreateDMGroup(r.Context(), body.AccountID)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"groupId": groupID})
+}
+
 func (s *Server) handleGetMessages(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	cursor := r.URL.Query().Get("cursor")
@@ -484,23 +764,80 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		Body string `json:"body"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Body) == "" {
-		http.Error(w, "invalid message", http.StatusBadRequest)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid message"})
 		return
 	}
 	if err := s.deps.Chat.SendMessage(r.Context(), id, body.Body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
+	s.mu.Lock()
+	s.lastSentByGroup[id] = time.Now()
+	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleStartGroupVoice(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	party, err := s.deps.Chat.StartGroupVoice(r.Context(), id)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+	if s.deps.Social == nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "social client unavailable"})
 		return
 	}
+
+	var matched *psn.ChatThread
+	if s.deps.Chat != nil {
+		if threads, err := s.deps.Chat.ListThreads(r.Context()); err == nil {
+			for i := range threads {
+				if threads[i].GroupID == id {
+					t := threads[i]
+					matched = &t
+					break
+				}
+			}
+		}
+	}
+
+	var (
+		party psn.PartySummary
+		err   error
+	)
+	if matched != nil && matched.PartySessionID != "" {
+		party, err = s.deps.Social.JoinParty(r.Context(), matched.PartySessionID)
+	} else {
+		var myAccountID, myOnlineID string
+		if me, meErr := s.deps.Social.GetMyProfile(r.Context()); meErr == nil {
+			myAccountID = me.AccountID
+			myOnlineID = me.OnlineID
+		}
+		partyName := ""
+		inviteIDs := make([]string, 0)
+		if matched != nil {
+			partyName = strings.TrimSpace(matched.GroupName)
+			for _, accID := range matched.MemberAccountIDs {
+				if accID != "" && accID != myAccountID {
+					inviteIDs = append(inviteIDs, accID)
+				}
+			}
+			if partyName == "" {
+				others := make([]string, 0, len(matched.Members))
+				for _, m := range matched.Members {
+					if m != "" && !strings.EqualFold(m, myOnlineID) {
+						others = append(others, m)
+					}
+				}
+				partyName = strings.Join(others, ", ")
+			}
+		}
+		party, err = s.deps.Social.CreateParty(r.Context(), partyName, false, inviteIDs)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	party.GroupID = id
+	s.mu.Lock()
+	s.activeParty = &party
+	s.mu.Unlock()
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Join(r.Context(), party.ID)
 	}

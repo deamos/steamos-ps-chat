@@ -10,7 +10,7 @@ var (
 	reSwappedConn = regexp.MustCompile(`(?m)^c=IN (\S+) (IP4|IP6)(\r?)$`)
 	reOldSCTPM    = regexp.MustCompile(`(?m)^(m=application \d+) DTLS/SCTP \d+(\r?)$`)
 	reOldSCTPMap  = regexp.MustCompile(`(?m)^a=sctpmap:(\d+) webrtc-datachannel(?: \d+)?(\r?)$`)
-	reOpusMono    = regexp.MustCompile(`(?mi)^(a=rtpmap:\d+ opus)/48000/1(\r?)$`)
+	reOpusSony    = regexp.MustCompile(`(?mi)^(a=rtpmap:\d+ opus/(?:48000|16000))/1(\r?)$`)
 	reGroupLS     = regexp.MustCompile(`(?m)^a=group:LS[^\r\n]*\r?\n`)
 	reIce2        = regexp.MustCompile(`(?m)^a=ice-options:ice2 `)
 	reEndCand     = regexp.MustCompile(`(?m)^a=end-of-candidates\r?\n`)
@@ -25,17 +25,61 @@ func RepairSonyOfferSDP(rawSDP string) string {
 	s := reSwappedConn.ReplaceAllString(rawSDP, "c=IN $2 $1$3")
 	s = reOldSCTPM.ReplaceAllString(s, "$1 UDP/DTLS/SCTP webrtc-datachannel$2")
 	s = reOldSCTPMap.ReplaceAllString(s, "a=sctp-port:$1$2")
-	s = reOpusMono.ReplaceAllString(s, "$1/48000/2$2")
+	// Keep Sony's native opus/16000 clock rate intact (matching PartyBridge) while
+	// normalizing /1 -> /2 channels for RFC 7587 / pion codec matching.
+	s = reOpusSony.ReplaceAllString(s, "$1/2$2")
 	return s
 }
 
-// MungeSonyAnswerSDP strips SDP lines Sony's rtcBridge rejects in Answer SDPs.
+// MungeSonyAnswerSDP normalizes pion's Answer SDP to match Chrome/werift for Sony's rtcBridge:
+// - strips a=group:LS, a=end-of-candidates, and ice2 token
+// - normalizes a=msid-semantic:WMS * -> a=msid-semantic: WMS
+// - moves session-level a=fingerprint into every m= section (matching Chrome/werift)
+// - ensures a=ice-options:trickle is present after a=ice-pwd
 func MungeSonyAnswerSDP(rawSDP string) string {
 	s := reGroupLS.ReplaceAllString(rawSDP, "")
 	s = reIce2.ReplaceAllString(s, "a=ice-options:")
 	s = reEndCand.ReplaceAllString(s, "")
 	s = reMsidStar.ReplaceAllString(s, "a=msid-semantic: WMS")
-	return s
+
+	lineEnding := "\r\n"
+	if !strings.Contains(s, "\r\n") {
+		lineEnding = "\n"
+	}
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+
+	sessionFP := ""
+	inMedia := false
+	for _, l := range lines {
+		if strings.HasPrefix(l, "m=") {
+			inMedia = true
+		}
+		if !inMedia && strings.HasPrefix(l, "a=fingerprint:") {
+			sessionFP = l
+		}
+	}
+
+	out := make([]string, 0, len(lines)+8)
+	inMedia = false
+	for i, l := range lines {
+		if strings.HasPrefix(l, "m=") {
+			inMedia = true
+		}
+		if !inMedia && sessionFP != "" && l == sessionFP {
+			continue
+		}
+		out = append(out, l)
+		if inMedia && strings.HasPrefix(l, "a=ice-pwd:") {
+			nextHasIceOpts := i+1 < len(lines) && strings.HasPrefix(lines[i+1], "a=ice-options:")
+			if !nextHasIceOpts {
+				out = append(out, "a=ice-options:trickle")
+			}
+			if sessionFP != "" {
+				out = append(out, sessionFP)
+			}
+		}
+	}
+	return strings.Join(out, lineEnding)
 }
 
 type SonySDPConfig struct {

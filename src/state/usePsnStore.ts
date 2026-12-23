@@ -37,13 +37,18 @@ export function usePsnStore() {
   }, [updateState]);
 
   useEffect(() => {
-    if (cachedState === null) {
-      void refresh();
-    }
+    void refresh();
     const unsub = api.subscribeEvents((ev) => {
       updateState((prev) => applyPsnEvent(prev, ev));
       if (ev.type === "auth_changed" && ev.authenticated) {
         void refresh();
+      } else if (ev.type === "connection_changed" && !ev.disconnected) {
+        void refresh();
+      } else if (ev.type === "message") {
+        toaster.toast({
+          title: ev.sender ? `PS5 Chat • ${ev.sender}` : "New PS5 Message",
+          body: ev.summary ?? "New message received",
+        });
       } else if (ev.type === "party_updated" && ev.summary) {
         toaster.toast({ title: "PS5 Party", body: ev.summary });
       } else if (ev.type === "party_invite") {
@@ -56,6 +61,16 @@ export function usePsnStore() {
       unsub();
     };
   }, [refresh, updateState]);
+
+  useEffect(() => {
+    if (!state.authenticated || state.disconnected) return;
+    const timer = setInterval(() => {
+      void refresh();
+    }, 20_000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [state.authenticated, state.disconnected, refresh]);
 
   const setOnlineStatus = useCallback(
     async (status: OnlineStatus) => {
@@ -89,6 +104,13 @@ export function usePsnStore() {
     }
   }, [updateState]);
 
+  const leaveParty = useCallback(async () => {
+    // Optimistically clear active party & voice state immediately for instant UI response.
+    updateState((prev) => applyPsnEvent(prev, { type: "party_left" }));
+    await api.leaveParty();
+    void refresh();
+  }, [updateState, refresh]);
+
   const rejoinParty = useCallback(async () => {
     const target = state.voice.rejoinPartyId;
     if (!target) return;
@@ -103,6 +125,7 @@ export function usePsnStore() {
     setOnlineStatus,
     setParticipantVolume,
     setAudioMix,
+    leaveParty,
     rejoinParty,
   };
 }

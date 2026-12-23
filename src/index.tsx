@@ -1,7 +1,7 @@
 import { definePlugin } from "@decky/api";
 import { ButtonItem, Focusable, PanelSection } from "@decky/ui";
 import React, { useState } from "react";
-import { ActivePartyPanel } from "./components/ActivePartyPanel";
+import { api } from "./api/client";
 import { ActiveVoiceBanner } from "./components/ActiveVoiceBanner";
 import { AuthView } from "./components/AuthView";
 import { ChatsPane } from "./components/ChatsPane";
@@ -11,7 +11,7 @@ import { HeaderBar } from "./components/HeaderBar";
 import { PartiesPane } from "./components/PartiesPane";
 import { SettingsPane } from "./components/SettingsPane";
 import { usePsnStore } from "./state/usePsnStore";
-import type { MainTab } from "./types";
+import type { Friend, MainTab } from "./types";
 
 const TABS: { id: MainTab; label: string }[] = [
   { id: "parties", label: "Parties" },
@@ -27,16 +27,47 @@ const Content: React.FC = () => {
     state,
     loading,
     refresh,
-    setParticipantVolume,
     setAudioMix,
+    leaveParty,
     rejoinParty,
   } = usePsnStore();
   const [tab, setTabState] = useState<MainTab>(() => cachedTab);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>("");
   const [jumpLatestSignal, setJumpLatestSignal] = useState(0);
 
   const setTab = (next: MainTab) => {
     cachedTab = next;
     setTabState(next);
+  };
+
+  const handleOpenFriendChat = async (friend: Friend) => {
+    const target = (friend.onlineId || "").toLowerCase();
+    const myId = (state.me?.onlineId || "").toLowerCase();
+    const matchesFriend = (members: string[]) =>
+      members.some((m) => m.toLowerCase() === target);
+    // Prefer an existing 1-on-1 DM thread, then any group thread containing this friend.
+    const exactDm = state.threads.find((t) => {
+      if (!matchesFriend(t.members)) return false;
+      const others = t.members.filter((m) => !myId || m.toLowerCase() !== myId);
+      return others.length === 1;
+    });
+    const existing = exactDm ?? state.threads.find((t) => matchesFriend(t.members));
+    if (existing) {
+      setSelectedGroupId(existing.groupId);
+      setTab("chats");
+      return;
+    }
+    if (friend.accountId) {
+      const created = await api.createDm(friend.accountId);
+      if (created?.groupId) {
+        setSelectedGroupId(created.groupId);
+        setTab("chats");
+        void refresh();
+        return;
+      }
+    }
+    setSelectedGroupId("");
+    setTab("chats");
   };
 
   const cycleTab = (delta: number) => {
@@ -54,6 +85,42 @@ const Content: React.FC = () => {
 
   if (!state.authenticated) {
     return <AuthView settingsFilePath={state.settingsFilePath} onAuthenticated={refresh} />;
+  }
+
+  if (state.disconnected) {
+    return (
+      <div style={{ width: "100%", boxSizing: "border-box" }}>
+        <HeaderBar
+          me={state.me}
+          onlineStatus="offline"
+          voice={state.voice}
+          onFocusVoice={() => setTab("parties")}
+        />
+        <PanelSection title="Disconnected">
+          <div style={{ fontSize: "12px", opacity: 0.78, padding: "4px 0 8px" }}>
+            Paused connection to PlayStation Network. Your login is still saved.
+          </div>
+          <ButtonItem
+            layout="below"
+            onClick={async () => {
+              await api.connectPsn();
+              await refresh();
+            }}
+          >
+            Connect to PlayStation Network
+          </ButtonItem>
+          <ButtonItem
+            layout="below"
+            onClick={async () => {
+              await api.signOut();
+              await refresh();
+            }}
+          >
+            Sign Out & Purge Tokens
+          </ButtonItem>
+        </PanelSection>
+      </div>
+    );
   }
 
   return (
@@ -82,7 +149,12 @@ const Content: React.FC = () => {
         onFocusVoice={() => setTab("parties")}
       />
 
-      <ActiveVoiceBanner voice={state.voice} onRejoin={rejoinParty} onRefresh={refresh} />
+      <ActiveVoiceBanner
+        voice={state.voice}
+        onLeave={leaveParty}
+        onRejoin={rejoinParty}
+        onRefresh={refresh}
+      />
 
       <Focusable
         flow-children="horizontal"
@@ -122,29 +194,22 @@ const Content: React.FC = () => {
       </Focusable>
 
       {tab === "parties" && (
-        <>
-          <PartiesPane
-            me={state.me}
-            activeParty={state.activeParty}
-            voice={state.voice}
-            openParties={state.openParties}
-            pendingInvites={state.pendingInvites}
-            friends={state.friends}
-            onSetAudioMix={setAudioMix}
-            onRefresh={refresh}
-          />
-          <ActivePartyPanel
-            voice={state.voice}
-            onSetParticipantVolume={setParticipantVolume}
-            onSetAudioMix={setAudioMix}
-            onRefresh={refresh}
-          />
-        </>
+        <PartiesPane
+          me={state.me}
+          activeParty={state.activeParty}
+          voice={state.voice}
+          openParties={state.openParties}
+          pendingInvites={state.pendingInvites}
+          friends={state.friends}
+          onSetAudioMix={setAudioMix}
+          onLeave={leaveParty}
+          onRefresh={refresh}
+        />
       )}
       {tab === "friends" && (
         <FriendsPane
           friends={state.friends}
-          onOpenChat={() => setTab("chats")}
+          onOpenChat={handleOpenFriendChat}
           onRefresh={refresh}
         />
       )}
@@ -153,11 +218,20 @@ const Content: React.FC = () => {
           me={state.me}
           friends={state.friends}
           threads={state.threads}
+          selectedGroupId={selectedGroupId}
+          onSelectGroup={setSelectedGroupId}
+          onVoiceStarted={() => setTab("parties")}
           jumpLatestSignal={jumpLatestSignal}
           onRefresh={refresh}
         />
       )}
-      {tab === "settings" && <SettingsPane onSignedOut={refresh} />}
+      {tab === "settings" && (
+        <SettingsPane
+          disconnected={Boolean(state.disconnected)}
+          onConnectionChanged={refresh}
+          onSignedOut={refresh}
+        />
+      )}
     </Focusable>
   );
 };

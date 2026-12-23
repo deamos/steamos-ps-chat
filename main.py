@@ -61,17 +61,21 @@ class Plugin:
         self._port = int(banner["port"])
         decky.logger.info(f"ps5-chat-daemon listening on 127.0.0.1:{self._port}")
         if getattr(self._proc, "stdout", None) is not None and hasattr(self._proc.stdout, "read"):
-            self._drain_tasks.append(asyncio.create_task(self._drain_stream(self._proc.stdout)))
+            self._drain_tasks.append(asyncio.create_task(self._drain_stream(self._proc.stdout, False)))
         if getattr(self._proc, "stderr", None) is not None and hasattr(self._proc.stderr, "read"):
-            self._drain_tasks.append(asyncio.create_task(self._drain_stream(self._proc.stderr)))
+            self._drain_tasks.append(asyncio.create_task(self._drain_stream(self._proc.stderr, True)))
         self._ws_task = asyncio.create_task(self._start_ws_listener())
 
-    async def _drain_stream(self, stream: Any) -> None:
+    async def _drain_stream(self, stream: Any, log_lines: bool = False) -> None:
         try:
             while True:
                 line = await stream.readline()
                 if not line:
                     return
+                if log_lines:
+                    text = line.decode("utf-8", errors="replace").strip()
+                    if text:
+                        decky.logger.info(f"[daemon] {text}")
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -168,6 +172,12 @@ class Plugin:
     async def sign_out(self) -> Dict[str, Any]:
         return await self._call("POST", "/auth/signout", {})
 
+    async def disconnect_psn(self) -> Dict[str, Any]:
+        return await self._call("POST", "/connection/disconnect", {})
+
+    async def connect_psn(self) -> Dict[str, Any]:
+        return await self._call("POST", "/connection/connect", {})
+
     async def set_online_status(self, status: str) -> Dict[str, Any]:
         return await self._call("PUT", "/presence", {"status": status})
 
@@ -203,6 +213,9 @@ class Plugin:
         return await self._call(
             "POST", f"/chats/{urllib.parse.quote(group_id, safe='')}/messages", {"body": body}
         )
+
+    async def create_dm(self, account_id: str) -> Dict[str, Any]:
+        return await self._call("POST", "/chats/dm", {"accountId": account_id})
 
     async def start_group_voice(self, group_id: str) -> Dict[str, Any]:
         return await self._call("POST", f"/chats/{urllib.parse.quote(group_id, safe='')}/voice", {})

@@ -15,6 +15,8 @@ export const api = {
   startQrLogin: callable<[], QRSessionInfo>("start_qr_login"),
   submitNpsso: callable<[npsso: string], { authenticated?: boolean; error?: string }>("submit_npsso"),
   signOut: callable<[], { authenticated: boolean }>("sign_out"),
+  disconnectPsn: callable<[], { disconnected: boolean }>("disconnect_psn"),
+  connectPsn: callable<[], { disconnected: boolean }>("connect_psn"),
   setOnlineStatus: callable<
     [status: OnlineStatus],
     { onlineStatus?: OnlineStatus; degraded?: boolean; error?: string }
@@ -34,6 +36,7 @@ export const api = {
     { messages: ChatMessage[]; nextCursor?: string }
   >("get_messages"),
   sendMessage: callable<[groupId: string, body: string], { ok: boolean }>("send_message"),
+  createDm: callable<[accountId: string], { groupId?: string; error?: string }>("create_dm"),
   startGroupVoice: callable<[groupId: string], PartySummary>("start_group_voice"),
   setVoiceControls: callable<[controls: Record<string, unknown>], VoiceState>("set_voice_controls"),
   setAudioMix: callable<[balance: number], VoiceState>("set_audio_mix"),

@@ -41,16 +41,20 @@ func main() {
 	httpClient := psn.NewHTTPClient(nil)
 	am := psn.NewAuthManager(v, httpClient, psn.DefaultAuthBaseURL)
 	if !am.IsAuthenticated() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, _ = am.TryAuthFromSettingsFile(ctx, *settingsDir)
-		cancel()
+		cfg, _ := psn.ReadSettingsFile(*settingsDir)
+		if !cfg.Disconnected && !cfg.LoggedOut {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_, _ = am.TryAuthFromSettingsFile(ctx, *settingsDir)
+			cancel()
+		}
 	}
 	sc := psn.NewSocialClient(am, httpClient, psn.DefaultAPIBaseURL)
 	cc := psn.NewChatClient(am, httpClient, psn.DefaultAPIBaseURL)
+	var srv *ipc.Server
 	es := psn.NewEventStream(psn.EventStreamConfig{
 		PollInterval: 15 * time.Second,
 		PollFunc: func(ctx context.Context) ([]psn.PushEvent, error) {
-			if !am.IsAuthenticated() {
+			if !am.IsAuthenticated() || (srv != nil && srv.IsDisconnected()) {
 				return nil, nil
 			}
 			var events []psn.PushEvent
@@ -74,7 +78,7 @@ func main() {
 	})
 	defer ve.Close()
 
-	srv := ipc.NewServer(ipc.Deps{
+	srv = ipc.NewServer(ipc.Deps{
 		Secret:      secret,
 		SettingsDir: *settingsDir,
 		Auth:        am,

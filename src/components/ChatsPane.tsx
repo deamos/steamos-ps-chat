@@ -1,4 +1,4 @@
-import { ButtonItem, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
+import { Focusable, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { ChatMessage, ChatThread, Friend, SelfProfile } from "../types";
@@ -8,6 +8,9 @@ interface ChatsPaneProps {
   me?: SelfProfile;
   friends: Friend[];
   threads: ChatThread[];
+  selectedGroupId: string;
+  onSelectGroup: (groupId: string) => void;
+  onVoiceStarted: () => void;
   jumpLatestSignal: number;
   onRefresh: () => void;
 }
@@ -58,13 +61,21 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   me,
   friends,
   threads,
+  selectedGroupId,
+  onSelectGroup,
+  onVoiceStarted,
   jumpLatestSignal,
   onRefresh,
 }) => {
-  const [selectedGroupId, setSelectedGroupId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [nextCursor, setNextCursor] = useState<string>("");
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState("");
+  const [startingVoice, setStartingVoice] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
   const [draft, setDraft] = useState("");
+  const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const avatarByOnlineId = useMemo(() => {
@@ -85,11 +96,19 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   useEffect(() => {
     if (!selectedGroupId) return;
     let active = true;
+    setMessages([]);
     setNextCursor("");
+    setSendError("");
+    setVoiceError("");
     void api.getMessages(selectedGroupId, "").then((page) => {
-      if (active && page?.messages) {
+      if (active && Array.isArray(page?.messages)) {
         setMessages([...page.messages].reverse());
         setNextCursor(page.nextCursor ?? "");
+        setTimeout(() => {
+          if (listRef.current) {
+            listRef.current.scrollTop = listRef.current.scrollHeight;
+          }
+        }, 30);
       }
     });
     return () => {
@@ -104,25 +123,75 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   }, [jumpLatestSignal]);
 
   const handleLoadOlder = async () => {
-    if (!selectedGroupId || !nextCursor) return;
-    const page = await api.getMessages(selectedGroupId, nextCursor);
-    if (page?.messages) {
-      setMessages((prev) => [...[...page.messages].reverse(), ...prev]);
-      setNextCursor(page.nextCursor ?? "");
+    if (!selectedGroupId || !nextCursor || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const page = await api.getMessages(selectedGroupId, nextCursor);
+      if (Array.isArray(page?.messages) && page.messages.length > 0) {
+        let addedCount = 0;
+        setMessages((prev) => {
+          const seen = new Set(prev.map((m) => m.messageUid));
+          const older = [...page.messages].reverse().filter((m) => !seen.has(m.messageUid));
+          addedCount = older.length;
+          return [...older, ...prev];
+        });
+        setNextCursor(addedCount > 0 && page.nextCursor !== nextCursor ? (page.nextCursor ?? "") : "");
+      } else {
+        setNextCursor("");
+      }
+    } finally {
+      setLoadingOlder(false);
     }
   };
 
   const handleSend = async () => {
-    if (!selectedGroupId || !draft.trim()) return;
+    if (!selectedGroupId || !draft.trim() || sending) return;
     const body = draft.trim();
-    const res = (await api.sendMessage(selectedGroupId, body)) as { ok?: boolean; error?: string };
-    if (!res?.error) {
-      setDraft("");
-      const page = await api.getMessages(selectedGroupId, "");
-      if (page?.messages) {
-        setMessages([...page.messages].reverse());
-        setNextCursor(page.nextCursor ?? "");
+    setSending(true);
+    setSendError("");
+    try {
+      const res = (await api.sendMessage(selectedGroupId, body)) as { ok?: boolean; error?: string };
+      if (res?.error) {
+        setSendError(res.error);
+      } else {
+        setDraft("");
+        const page = await api.getMessages(selectedGroupId, "");
+        if (Array.isArray(page?.messages)) {
+          setMessages([...page.messages].reverse());
+          setNextCursor(page.nextCursor ?? "");
+          setTimeout(() => {
+            if (listRef.current) {
+              listRef.current.scrollTop = listRef.current.scrollHeight;
+            }
+          }, 30);
+        }
       }
+    } catch (e) {
+      setSendError(String(e));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleStartVoice = async () => {
+    if (!selectedGroupId || startingVoice) return;
+    setStartingVoice(true);
+    setVoiceError("");
+    try {
+      const res = (await api.startGroupVoice(selectedGroupId)) as {
+        partySessionId?: string;
+        error?: string;
+      };
+      if (res?.error) {
+        setVoiceError(res.error);
+      } else {
+        await onRefresh();
+        onVoiceStarted();
+      }
+    } catch (e) {
+      setVoiceError(String(e));
+    } finally {
+      setStartingVoice(false);
     }
   };
 
@@ -145,7 +214,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
             return (
               <PanelSectionRow key={t.groupId}>
                 <FocusItem
-                  onActivate={() => setSelectedGroupId(t.groupId)}
+                  onActivate={() => onSelectGroup(t.groupId)}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -197,81 +266,205 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
     );
   }
 
+  const others = (activeThread?.members ?? []).filter(
+    (m) => !me?.onlineId || m.toLowerCase() !== me.onlineId.toLowerCase()
+  );
+  const chatTitle =
+    activeThread?.groupName || others.join(", ") || activeThread?.members.join(", ") || "Chat";
+
   return (
-    <PanelSection title={activeThread?.groupName || activeThread?.members.join(", ") || "Chat"}>
+    <PanelSection>
       <PanelSectionRow>
-        <ButtonItem layout="below" onClick={() => setSelectedGroupId("")}>
-          ← Back to Chats
-        </ButtonItem>
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <ButtonItem
-          layout="below"
-          onClick={async () => {
-            await api.startGroupVoice(selectedGroupId);
-            onRefresh();
+        <Focusable
+          flow-children="horizontal"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "6px",
+            width: "100%",
+            paddingBottom: "4px",
+            borderBottom: "1px solid rgba(255,255,255,0.08)",
+            boxSizing: "border-box",
           }}
         >
-          Start / Join Group Voice
-        </ButtonItem>
+          <FocusItem
+            onActivate={() => onSelectGroup("")}
+            style={{
+              background: "rgba(255,255,255,0.12)",
+              color: "#fff",
+              borderRadius: "6px",
+              padding: "4px 8px",
+              fontSize: "10px",
+              fontWeight: 600,
+              flexShrink: 0,
+              cursor: "pointer",
+            }}
+            focusedStyle={{ background: "#0070d1" }}
+          >
+            ← Back
+          </FocusItem>
+          <div
+            style={{
+              fontSize: "12px",
+              fontWeight: 700,
+              minWidth: 0,
+              flex: 1,
+              textAlign: "center",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {chatTitle}
+          </div>
+          <FocusItem
+            onActivate={() => void handleStartVoice()}
+            style={{
+              background: startingVoice ? "rgba(35,134,54,0.8)" : "rgba(31,111,67,0.45)",
+              color: "#fff",
+              borderRadius: "6px",
+              padding: "4px 8px",
+              fontSize: "10px",
+              fontWeight: 600,
+              flexShrink: 0,
+              cursor: "pointer",
+            }}
+            focusedStyle={{ background: "#238636" }}
+          >
+            {startingVoice ? "Starting..." : "🎙 Voice"}
+          </FocusItem>
+        </Focusable>
       </PanelSectionRow>
-      {nextCursor && (
+
+      {voiceError && (
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={handleLoadOlder}>
-            Load Older Messages
-          </ButtonItem>
+          <div style={{ fontSize: "10px", color: "#ff6b6b", wordBreak: "break-word" }}>
+            Voice failed: {voiceError}
+          </div>
         </PanelSectionRow>
       )}
+
+      {nextCursor && (
+        <PanelSectionRow>
+          <Focusable
+            flow-children="horizontal"
+            style={{ display: "flex", justifyContent: "center", width: "100%", padding: "2px 0" }}
+          >
+            <FocusItem
+              onActivate={() => void handleLoadOlder()}
+              style={{
+                background: loadingOlder ? "rgba(0,112,209,0.45)" : "rgba(255,255,255,0.1)",
+                color: "#fff",
+                borderRadius: "10px",
+                padding: "3px 12px",
+                fontSize: "10px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+              focusedStyle={{ background: "#0070d1" }}
+            >
+              {loadingOlder ? "Loading..." : "↑ Load Older"}
+            </FocusItem>
+          </Focusable>
+        </PanelSectionRow>
+      )}
+
       <PanelSectionRow>
         <div
+          ref={listRef}
           style={{
-            maxHeight: "230px",
+            maxHeight: "260px",
             overflowY: "auto",
             width: "100%",
             fontSize: "12px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "6px",
             padding: "4px 0",
           }}
         >
-          {messages.map((m) => {
-            const senderAvatar = avatarByOnlineId.get((m.senderOnlineId || "").toLowerCase());
-            return (
-              <FocusItem
-                key={m.messageUid}
-                scrollIntoViewOnFocus
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: "6px",
-                  background: "rgba(255,255,255,0.06)",
-                  borderRadius: "6px",
-                  padding: "6px 8px",
-                  wordBreak: "break-word",
-                }}
-                focusedStyle={{ background: "rgba(0,112,209,0.28)" }}
-              >
-                <AvatarBadge name={m.senderOnlineId || "?"} url={senderAvatar} size={22} />
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ fontSize: "10px", opacity: 0.72, marginBottom: "2px" }}>
-                    {m.senderOnlineId}
-                  </div>
-                  <div>{m.body}</div>
-                </div>
-              </FocusItem>
-            );
-          })}
-          <div ref={bottomRef} />
+          <Focusable
+            flow-children="column"
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "6px",
+              width: "100%",
+            }}
+          >
+            {messages.length === 0 ? (
+              <div style={{ fontSize: "11px", opacity: 0.6, textAlign: "center", padding: "12px 0" }}>
+                No messages yet.
+              </div>
+            ) : (
+              messages.map((m) => {
+                const isMe =
+                  !!me?.onlineId &&
+                  (m.senderOnlineId || "").toLowerCase() === me.onlineId.toLowerCase();
+                const senderAvatar = avatarByOnlineId.get((m.senderOnlineId || "").toLowerCase());
+                return (
+                  <FocusItem
+                    key={m.messageUid}
+                    scrollIntoViewOnFocus
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: "6px",
+                      background: isMe ? "rgba(0,112,209,0.2)" : "rgba(255,255,255,0.06)",
+                      borderRadius: "8px",
+                      padding: "6px 8px",
+                      wordBreak: "break-word",
+                    }}
+                    focusedStyle={{ background: "rgba(0,112,209,0.38)" }}
+                  >
+                    <AvatarBadge name={m.senderOnlineId || "?"} url={senderAvatar} size={22} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: "10px", opacity: 0.72, marginBottom: "2px" }}>
+                        {m.senderOnlineId}
+                      </div>
+                      <div>{m.body}</div>
+                    </div>
+                  </FocusItem>
+                );
+              })
+            )}
+            <div ref={bottomRef} />
+          </Focusable>
         </div>
       </PanelSectionRow>
+
       <PanelSectionRow>
         <TextField label="Message" value={draft} onChange={(e) => setDraft(e.target.value)} />
       </PanelSectionRow>
+
+      {sendError && (
+        <PanelSectionRow>
+          <div style={{ fontSize: "10px", color: "#ff6b6b", wordBreak: "break-word" }}>
+            Send failed: {sendError}
+          </div>
+        </PanelSectionRow>
+      )}
+
       <PanelSectionRow>
-        <ButtonItem layout="below" disabled={!draft.trim()} onClick={handleSend}>
-          Send
-        </ButtonItem>
+        <Focusable
+          flow-children="horizontal"
+          style={{ display: "flex", justifyContent: "flex-end", width: "100%", paddingTop: "2px" }}
+        >
+          <FocusItem
+            onActivate={() => void handleSend()}
+            style={{
+              background: draft.trim() && !sending ? "#0070d1" : "rgba(255,255,255,0.1)",
+              color: "#fff",
+              opacity: draft.trim() && !sending ? 1 : 0.5,
+              borderRadius: "6px",
+              padding: "5px 14px",
+              fontSize: "11px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+            focusedStyle={{ background: "#1b8bf0" }}
+          >
+            {sending ? "Sending..." : "Send"}
+          </FocusItem>
+        </Focusable>
       </PanelSectionRow>
     </PanelSection>
   );

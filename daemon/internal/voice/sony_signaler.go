@@ -36,6 +36,7 @@ type SonyRTCSignaler struct {
 	mu           sync.Mutex
 	activePeer   string
 	activeBridge SonyBridgeInfo
+	selfMeta     SelfPeerMeta
 }
 
 func NewSonyRTCSignaler(auth *psn.AuthManager, httpClient *psn.HTTPClient, baseURL string) *SonyRTCSignaler {
@@ -124,9 +125,8 @@ func (s *SonyRTCSignaler) createAndLinkBridge(ctx context.Context, partyID strin
 	return created.Bridge, nil
 }
 
-func (s *SonyRTCSignaler) createPeer(ctx context.Context, bridge SonyBridgeInfo, maxAttempts int) (string, string, int, error) {
-	peerPath := fmt.Sprintf("%s/%s/peers?allow_duid_duplication=false&g=2", epRTCBridge, url.PathEscape(bridge.BridgeID))
-	mediaReq := map[string]any{
+func (s *SonyRTCSignaler) mediaReqBody() map[string]any {
+	return map[string]any{
 		"mediaTypes": map[string]any{
 			"application": map[string]any{"isRequired": true},
 			"audio": map[string]any{
@@ -136,11 +136,16 @@ func (s *SonyRTCSignaler) createPeer(ctx context.Context, bridge SonyBridgeInfo,
 					"channels":      1,
 					"codec":         "CELT",
 					"ptime":         40,
-					"samplingRates": []int{48000},
+					"samplingRates": []int{16000},
 				}},
 			},
 		},
 	}
+}
+
+func (s *SonyRTCSignaler) createPeer(ctx context.Context, bridge SonyBridgeInfo, maxAttempts int) (string, string, int, error) {
+	peerPath := fmt.Sprintf("%s/%s/peers?allow_duid_duplication=false&g=2", epRTCBridge, url.PathEscape(bridge.BridgeID))
+	mediaReq := s.mediaReqBody()
 
 	var peerResp struct {
 		Peer struct {
@@ -179,6 +184,62 @@ func (s *SonyRTCSignaler) createPeer(ctx context.Context, bridge SonyBridgeInfo,
 	return peerResp.Peer.PeerID, peerResp.Peer.Offer.SDP, http.StatusOK, nil
 }
 
+type partyMemberRecord struct {
+	AccountID          string `json:"accountId"`
+	DeviceUniqueID     string `json:"deviceUniqueId"`
+	Platform           any    `json:"platform"`
+	CustomData4        string `json:"customData4"`
+	VoiceChatActivated *bool  `json:"voiceChatActivated"`
+}
+
+func decodePartyMembers(raw json.RawMessage) []partyMemberRecord {
+	if len(raw) == 0 {
+		return nil
+	}
+	var list []partyMemberRecord
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list
+	}
+	var wrapped struct {
+		Players []partyMemberRecord `json:"players"`
+	}
+	if err := json.Unmarshal(raw, &wrapped); err == nil {
+		return wrapped.Players
+	}
+	return nil
+}
+
+func isMobilePlatform(p any) bool {
+	switch v := p.(type) {
+	case string:
+		return v == "MOBILE_APP" || v == "100001"
+	case float64:
+		return int(v) == 100001
+	case int:
+		return v == 100001
+	}
+	return false
+}
+
+func decodeBridgePeerSlot(customData4, expectedBridgeID string) string {
+	if customData4 == "" || expectedBridgeID == "" {
+		return ""
+	}
+	decoded, err := base64.StdEncoding.DecodeString(customData4)
+	if err != nil {
+		return ""
+	}
+	var slots []string
+	if err := json.Unmarshal(decoded, &slots); err != nil || len(slots) <= 8 {
+		return ""
+	}
+	parts := strings.Split(slots[8], "\n")
+	if len(parts) != 2 || parts[0] != expectedBridgeID {
+		return ""
+	}
+	return strings.TrimSpace(parts[1])
+}
+
 // FetchOffer fetches (or creates + links) the party's active rtcBridge, activates
 // voiceChatActivated on our party membership, creates a peer (recovering cleanly
 // if an existing linked bridge is stale/404), and returns Sony's WebRTC Offer SDP.
@@ -187,16 +248,45 @@ func (s *SonyRTCSignaler) FetchOffer(ctx context.Context, partyID string) (strin
 		V2PartySessions []struct {
 			SessionID string           `json:"sessionId"`
 			Bridges   []SonyBridgeInfo `json:"bridges"`
+			Members   json.RawMessage  `json:"members"`
 		} `json:"v2PartySessions"`
 		Bridges []SonyBridgeInfo `json:"bridges"`
+		Members json.RawMessage  `json:"members"`
 	}
 	partyHeaders := map[string]string{"X-PSN-SESSION-MANAGER-SESSION-IDS": partyID}
 	if _, err := s.doJSON(ctx, http.MethodGet, epSessionV2+"?view=v3", partyHeaders, nil, &partyResp); err != nil {
 		return "", err
 	}
 	bridges := partyResp.Bridges
-	if len(bridges) == 0 && len(partyResp.V2PartySessions) > 0 {
-		bridges = partyResp.V2PartySessions[0].Bridges
+	members := decodePartyMembers(partyResp.Members)
+	if len(partyResp.V2PartySessions) > 0 {
+		if len(bridges) == 0 {
+			bridges = partyResp.V2PartySessions[0].Bridges
+		}
+		if len(members) == 0 {
+			members = decodePartyMembers(partyResp.V2PartySessions[0].Members)
+		}
+	}
+
+	selfAcctID, _ := s.auth.AccountID(ctx)
+	selfDUID := ""
+	// Prefer our MOBILE_APP membership (critical if the same PSN account is also on PS5).
+	for _, m := range members {
+		if selfAcctID != "" && m.AccountID == selfAcctID && isMobilePlatform(m.Platform) && m.DeviceUniqueID != "" {
+			selfDUID = m.DeviceUniqueID
+			break
+		}
+	}
+	if selfDUID == "" {
+		for _, m := range members {
+			if selfAcctID != "" && m.AccountID == selfAcctID && m.DeviceUniqueID != "" {
+				selfDUID = m.DeviceUniqueID
+				break
+			}
+		}
+	}
+	if selfDUID == "" {
+		selfDUID = "ps5-chat-deck"
 	}
 
 	// Activate voice on our party membership before creating the rtcBridge peer.
@@ -235,8 +325,100 @@ func (s *SonyRTCSignaler) FetchOffer(ctx context.Context, partyID string) (strin
 	s.mu.Lock()
 	s.activePeer = peerID
 	s.activeBridge = bridge
+	s.selfMeta = SelfPeerMeta{
+		PeerID:         peerID,
+		BridgeID:       bridge.BridgeID,
+		AccountID:      selfAcctID,
+		DeviceUniqueID: selfDUID,
+		Platform:       100001, // PlayStation App Android platform ID
+	}
 	s.mu.Unlock()
 	return offerSDP, nil
+}
+
+func (s *SonyRTCSignaler) SelfMeta() SelfPeerMeta {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.selfMeta
+}
+
+func (s *SonyRTCSignaler) FetchRemotePeerIdentities(ctx context.Context, partyID string) (map[string]string, error) {
+	s.mu.Lock()
+	bridgeID := s.activeBridge.BridgeID
+	selfDUID := s.selfMeta.DeviceUniqueID
+	s.mu.Unlock()
+	if bridgeID == "" {
+		return nil, nil
+	}
+	var partyResp struct {
+		V2PartySessions []struct {
+			Members json.RawMessage `json:"members"`
+		} `json:"v2PartySessions"`
+		Members json.RawMessage `json:"members"`
+	}
+	partyHeaders := map[string]string{"X-PSN-SESSION-MANAGER-SESSION-IDS": partyID}
+	if _, err := s.doJSON(ctx, http.MethodGet, epSessionV2+"?view=v3", partyHeaders, nil, &partyResp); err != nil {
+		return nil, err
+	}
+	members := decodePartyMembers(partyResp.Members)
+	if len(members) == 0 && len(partyResp.V2PartySessions) > 0 {
+		members = decodePartyMembers(partyResp.V2PartySessions[0].Members)
+	}
+	out := make(map[string]string)
+	for _, m := range members {
+		if m.DeviceUniqueID == "" || m.DeviceUniqueID == selfDUID {
+			continue
+		}
+		if m.VoiceChatActivated != nil && !*m.VoiceChatActivated {
+			continue
+		}
+		if pid := decodeBridgePeerSlot(m.CustomData4, bridgeID); pid != "" {
+			out[pid] = m.DeviceUniqueID
+		}
+	}
+	return out, nil
+}
+
+func (s *SonyRTCSignaler) RefreshOffer(ctx context.Context, partyID string) (string, error) {
+	s.mu.Lock()
+	peerID := s.activePeer
+	bridge := s.activeBridge
+	s.mu.Unlock()
+	if peerID == "" || bridge.BridgeID == "" {
+		return "", fmt.Errorf("sony rtc: no active peer for offer refresh")
+	}
+	offerPath := fmt.Sprintf("%s/%s/peers/%s/offer", epRTCBridge, url.PathEscape(bridge.BridgeID), url.PathEscape(peerID))
+	var resp struct {
+		Offer struct {
+			SDP string `json:"sdp"`
+		} `json:"offer"`
+	}
+	if _, err := s.doJSON(ctx, http.MethodPost, offerPath, s.rtcHeaders(bridge), s.mediaReqBody(), &resp); err != nil {
+		return "", err
+	}
+	if resp.Offer.SDP == "" {
+		return "", fmt.Errorf("sony rtc: refresh offer returned empty SDP")
+	}
+	return resp.Offer.SDP, nil
+}
+
+func (s *SonyRTCSignaler) RegisterVoice(ctx context.Context, partyID string) error {
+	s.mu.Lock()
+	peerID := s.activePeer
+	bridge := s.activeBridge
+	s.mu.Unlock()
+	if peerID == "" || bridge.BridgeID == "" {
+		return fmt.Errorf("sony rtc: no active peer for voice registration")
+	}
+	partyHeaders := map[string]string{"X-PSN-SESSION-MANAGER-SESSION-IDS": partyID}
+	patchPath := fmt.Sprintf("%s/%s/members/me", epSessionV2, url.PathEscape(partyID))
+	_, _ = s.doJSON(ctx, http.MethodPatch, patchPath, partyHeaders, map[string]any{
+		"voiceChatActivated": true,
+	}, nil)
+	_, err := s.doJSON(ctx, http.MethodPatch, patchPath, partyHeaders, map[string]any{
+		"customData4": encodeBridgeMemberCustomData4(bridge.BridgeID, peerID),
+	}, nil)
+	return err
 }
 
 func encodeBridgeMemberCustomData4(bridgeID, peerID string) string {
@@ -264,12 +446,6 @@ func (s *SonyRTCSignaler) SubmitAnswer(ctx context.Context, partyID, answerSDP s
 	if _, err := s.doJSON(ctx, http.MethodPost, answerPath, s.rtcHeaders(bridge), body, nil); err != nil {
 		return err
 	}
-	// Register bridgeId\npeerId in customData4 slot 8 so PS5 peers recognize our voice stream.
-	partyHeaders := map[string]string{"X-PSN-SESSION-MANAGER-SESSION-IDS": partyID}
-	patchPath := fmt.Sprintf("%s/%s/members/me", epSessionV2, url.PathEscape(partyID))
-	_, _ = s.doJSON(ctx, http.MethodPatch, patchPath, partyHeaders, map[string]any{
-		"customData4": encodeBridgeMemberCustomData4(bridge.BridgeID, peerID),
-	}, nil)
 	return nil
 }
 

@@ -31,7 +31,10 @@ const (
 )
 
 func (s *SocialClient) GetMyProfile(ctx context.Context) (SelfProfile, error) {
-	out := SelfProfile{OnlineStatus: StatusOffline}
+	// While authenticated and connected through the plugin, default to Online
+	// unless Sony explicitly reports Busy (console primary presence may report
+	// "offline" when the PS5 itself is powered off).
+	out := SelfProfile{OnlineStatus: StatusOnline}
 
 	accountID, err := s.auth.AccountID(ctx)
 	if err == nil && accountID != "" {

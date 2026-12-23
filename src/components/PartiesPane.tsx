@@ -1,5 +1,6 @@
 import {
   ButtonItem,
+  Focusable,
   PanelSection,
   PanelSectionRow,
   SliderField,
@@ -20,6 +21,7 @@ interface PartiesPaneProps {
   pendingInvites: PartyInvite[];
   friends: Friend[];
   onSetAudioMix: (balance: number) => void;
+  onLeave: () => void;
   onRefresh: () => void;
 }
 
@@ -31,13 +33,25 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
   pendingInvites,
   friends,
   onSetAudioMix,
+  onLeave,
   onRefresh,
 }) => {
   const [partyName, setPartyName] = useState("");
   const [isOpen, setIsOpen] = useState(true);
   const [selectedFriends, setSelectedFriends] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+
+  const handleRefreshParties = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.resolve(onRefresh());
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const avatarByOnlineId = useMemo(() => {
     const map = new Map<string, string>();
@@ -258,13 +272,7 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
           </PanelSectionRow>
 
           <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              onClick={async () => {
-                await api.leaveParty();
-                onRefresh();
-              }}
-            >
+            <ButtonItem layout="below" onClick={onLeave}>
               Leave Party
             </ButtonItem>
           </PanelSectionRow>
@@ -305,7 +313,8 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
 
       <PanelSection>
         <PanelSectionRow>
-          <div
+          <Focusable
+            flow-children="horizontal"
             style={{
               display: "flex",
               alignItems: "center",
@@ -318,21 +327,21 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
               Open Parties ({joinableParties.length})
             </span>
             <FocusItem
-              onActivate={onRefresh}
+              onActivate={() => void handleRefreshParties()}
               style={{
-                background: "rgba(255,255,255,0.1)",
+                background: refreshing ? "rgba(0,112,209,0.5)" : "rgba(255,255,255,0.12)",
                 color: "#fff",
                 borderRadius: "6px",
-                padding: "2px 8px",
+                padding: "3px 9px",
                 fontSize: "10px",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
               focusedStyle={{ background: "#0070d1" }}
             >
-              ↻ Refresh
+              {refreshing ? "Refreshing..." : "↻ Refresh"}
             </FocusItem>
-          </div>
+          </Focusable>
         </PanelSectionRow>
         {joinableParties.length === 0 ? (
           <PanelSectionRow>

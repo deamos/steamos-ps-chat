@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"log"
 	"math"
 	"os/exec"
+	"sync/atomic"
 	"time"
 
 	"github.com/davidlockwood/ps5_chat/daemon/internal/audio"
@@ -15,11 +17,34 @@ import (
 )
 
 const (
-	opusSampleRate  = 48000
-	opusChannels    = 1
+	opusSampleRate   = 48000
+	opusChannels     = 1
 	opusFrameSamples = 960 // 20ms at 48kHz
 	opusFrameBytes   = opusFrameSamples * 2
 )
+
+type audioStats struct {
+	micTx       atomic.Int64
+	rtpRx       atomic.Int64
+	remoteTrks  atomic.Int64
+	micErr      atomic.Value // string
+	spkErr      atomic.Value // string
+}
+
+func (a *audioStats) setMicErr(s string) { a.micErr.Store(s) }
+func (a *audioStats) setSpkErr(s string) { a.spkErr.Store(s) }
+func (a *audioStats) getMicErr() string {
+	if v, ok := a.micErr.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+func (a *audioStats) getSpkErr() string {
+	if v, ok := a.spkErr.Load().(string); ok {
+		return v
+	}
+	return ""
+}
 
 func startMicCapture(
 	ctx context.Context,
@@ -29,14 +54,19 @@ func startMicCapture(
 	isMuted func() bool,
 	onLevel func(speaking bool, levelPct int),
 	track *webrtc.TrackLocalStaticSample,
+	stats *audioStats,
 ) {
 	enc, err := opus.NewEncoder(
 		opus.WithSampleRate(opusSampleRate),
 		opus.WithChannels(opusChannels),
 		opus.WithBitrate(40000),
-		opus.WithApplication(opus.ApplicationVoIP),
+		opus.WithApplication(opus.ApplicationAudio),
+		opus.WithBandwidth(opus.BandwidthWideband),
 	)
 	if err != nil {
+		if stats != nil {
+			stats.setMicErr("enc:" + err.Error())
+		}
 		return
 	}
 
@@ -55,11 +85,19 @@ func startMicCapture(
 	cmd.Env = env
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		if stats != nil {
+			stats.setMicErr("pipe:" + err.Error())
+		}
 		return
 	}
 	if err := cmd.Start(); err != nil {
+		log.Printf("[voice] parec start failed: %v", err)
+		if stats != nil {
+			stats.setMicErr("parec:" + err.Error())
+		}
 		return
 	}
+	log.Printf("[voice] parec started (device=%q)", deviceID)
 	defer func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -76,6 +114,9 @@ func startMicCapture(
 			return
 		}
 		if _, err := io.ReadFull(stdout, rawBuf); err != nil {
+			if stats != nil && ctx.Err() == nil {
+				stats.setMicErr("read:" + err.Error())
+			}
 			return
 		}
 		var sumSq float64
@@ -103,10 +144,12 @@ func startMicCapture(
 		if err != nil || n == 0 {
 			continue
 		}
-		_ = track.WriteSample(media.Sample{
+		if err := track.WriteSample(media.Sample{
 			Data:     opusBuf[:n],
 			Duration: 20 * time.Millisecond,
-		})
+		}); err == nil && stats != nil {
+			stats.micTx.Add(1)
+		}
 	}
 }
 
@@ -115,9 +158,16 @@ func startRemotePlayback(
 	deviceID string,
 	env []string,
 	remoteTrack *webrtc.TrackRemote,
+	stats *audioStats,
 ) {
+	if stats != nil {
+		stats.remoteTrks.Add(1)
+	}
 	dec, err := opus.NewDecoderWithOutput(opusSampleRate, opusChannels)
 	if err != nil {
+		if stats != nil {
+			stats.setSpkErr("dec:" + err.Error())
+		}
 		return
 	}
 
@@ -137,11 +187,19 @@ func startRemotePlayback(
 	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		if stats != nil {
+			stats.setSpkErr("pipe:" + err.Error())
+		}
 		return
 	}
 	if err := cmd.Start(); err != nil {
+		log.Printf("[voice] pacat start failed: %v", err)
+		if stats != nil {
+			stats.setSpkErr("pacat:" + err.Error())
+		}
 		return
 	}
+	log.Printf("[voice] pacat started (device=%q ssrc=%d)", deviceID, remoteTrack.SSRC())
 	defer func() {
 		_ = stdin.Close()
 		_ = cmd.Process.Kill()
@@ -150,6 +208,7 @@ func startRemotePlayback(
 
 	pcmOut := make([]int16, 5760) // up to 120ms @ 48kHz
 	rawOut := make([]byte, len(pcmOut)*2)
+	loggedFirst := false
 
 	for {
 		if ctx.Err() != nil {
@@ -157,19 +216,34 @@ func startRemotePlayback(
 		}
 		pkt, _, err := remoteTrack.ReadRTP()
 		if err != nil {
+			log.Printf("[voice] remote ReadRTP ended (ssrc=%d): %v", remoteTrack.SSRC(), err)
 			return
 		}
 		if len(pkt.Payload) == 0 {
 			continue
 		}
+		if stats != nil {
+			stats.rtpRx.Add(1)
+		}
 		samples, err := dec.DecodeToInt16(pkt.Payload, pcmOut)
 		if err != nil || samples <= 0 {
+			if !loggedFirst {
+				log.Printf("[voice] opus decode err (pt=%d len=%d): %v", pkt.PayloadType, len(pkt.Payload), err)
+				loggedFirst = true
+			}
 			continue
+		}
+		if !loggedFirst {
+			log.Printf("[voice] remote audio playing! pt=%d payloadLen=%d samples=%d", pkt.PayloadType, len(pkt.Payload), samples)
+			loggedFirst = true
 		}
 		for i := 0; i < samples; i++ {
 			binary.LittleEndian.PutUint16(rawOut[i*2:], uint16(pcmOut[i]))
 		}
 		if _, err := stdin.Write(rawOut[:samples*2]); err != nil {
+			if stats != nil && ctx.Err() == nil {
+				stats.setSpkErr("write:" + err.Error())
+			}
 			return
 		}
 	}

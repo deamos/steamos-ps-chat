@@ -20,6 +20,7 @@ type VoiceState struct {
 	AudioMixBalance float64            `json:"audioMixBalance"`
 	RejoinPartyID   string             `json:"rejoinPartyId,omitempty"`
 	LastError       string             `json:"lastError,omitempty"`
+	DebugStatus     string             `json:"debugStatus,omitempty"`
 	Participants    []ParticipantState `json:"participants"`
 }
 
@@ -50,10 +51,30 @@ type Signaler interface {
 	LeaveSession(ctx context.Context, partyID string) error
 }
 
+// SelfPeerMeta holds the local Sony rtcBridge and party member identity needed
+// for participant control handshakes and user_table_updated messages.
+type SelfPeerMeta struct {
+	PeerID         string
+	BridgeID       string
+	AccountID      string
+	DeviceUniqueID string
+	Platform       int
+}
+
 // AnswererSignaler is implemented by Sony's rtcBridge where Sony sends the Offer SDP
 // and the local client responds with an Answer SDP.
 type AnswererSignaler interface {
 	FetchOffer(ctx context.Context, partyID string) (offerSDP string, err error)
 	SubmitAnswer(ctx context.Context, partyID, answerSDP string) error
 	LeaveSession(ctx context.Context, partyID string) error
+}
+
+// BridgeControlSignaler extends AnswererSignaler with Sony rtcBridge renegotiation
+// (offer:null refresh) and post-configure customData4 registration.
+type BridgeControlSignaler interface {
+	AnswererSignaler
+	RefreshOffer(ctx context.Context, partyID string) (offerSDP string, err error)
+	RegisterVoice(ctx context.Context, partyID string) error
+	FetchRemotePeerIdentities(ctx context.Context, partyID string) (map[string]string, error)
+	SelfMeta() SelfPeerMeta
 }

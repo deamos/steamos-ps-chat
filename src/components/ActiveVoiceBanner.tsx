@@ -6,12 +6,14 @@ import { FocusItem } from "./FocusItem";
 
 interface ActiveVoiceBannerProps {
   voice: VoiceState;
+  onLeave: () => void;
   onRejoin: () => void;
   onRefresh: () => void;
 }
 
 export const ActiveVoiceBanner: React.FC<ActiveVoiceBannerProps> = ({
   voice,
+  onLeave,
   onRejoin,
   onRefresh,
 }) => {
@@ -111,10 +113,7 @@ export const ActiveVoiceBanner: React.FC<ActiveVoiceBannerProps> = ({
           {voice.selfMuted ? "Unmute" : "Mute"}
         </FocusItem>
         <FocusItem
-          onActivate={async () => {
-            await api.leaveParty();
-            onRefresh();
-          }}
+          onActivate={onLeave}
           style={{
             background: "rgba(248,81,73,0.28)",
             color: "#fff",

@@ -13,7 +13,8 @@ import (
 )
 
 const (
-	epLoungeGroups = "/api/gamingLoungeGroups/v1/members/me/groups"
+	epLoungeGroups     = "/api/gamingLoungeGroups/v1/members/me/groups"
+	epLoungeGroupsRoot = "/api/gamingLoungeGroups/v1/groups"
 )
 
 // PSN gamingLoungeGroups messageType codes for media placeholder normalization.
@@ -100,7 +101,10 @@ func (c *ChatClient) ListThreads(ctx context.Context) ([]ChatThread, error) {
 					Body        string `json:"body"`
 				} `json:"latestMessage"`
 			} `json:"mainThread"`
-			PartySessions []any `json:"partySessions"`
+			PartySessions []struct {
+				PartySessionID string `json:"partySessionId"`
+				SessionID      string `json:"sessionId"`
+			} `json:"partySessions"`
 		} `json:"groups"`
 	}
 	path := epLoungeGroups + "?includeFields=groupName,groupIcon,members,mainThread,joinedTimestamp,modifiedTimestamp,isFavorite,existsNewArrival,partySessions&limit=50"
@@ -110,9 +114,24 @@ func (c *ChatClient) ListThreads(ctx context.Context) ([]ChatThread, error) {
 	threads := make([]ChatThread, 0, len(resp.Groups))
 	for _, g := range resp.Groups {
 		members := make([]string, 0, len(g.Members))
+		memberIDs := make([]string, 0, len(g.Members))
 		for _, m := range g.Members {
 			if m.OnlineID != "" {
 				members = append(members, m.OnlineID)
+			}
+			if m.AccountID != "" {
+				memberIDs = append(memberIDs, m.AccountID)
+			}
+		}
+		partySessionID := ""
+		for _, ps := range g.PartySessions {
+			if ps.PartySessionID != "" {
+				partySessionID = ps.PartySessionID
+				break
+			}
+			if ps.SessionID != "" {
+				partySessionID = ps.SessionID
+				break
 			}
 		}
 		unread := 0
@@ -120,13 +139,15 @@ func (c *ChatClient) ListThreads(ctx context.Context) ([]ChatThread, error) {
 			unread = 1
 		}
 		threads = append(threads, ChatThread{
-			GroupID:      g.GroupID,
-			GroupName:    g.GroupName.Value,
-			Members:      members,
-			LastMessage:  NormalizeMessageBody(g.MainThread.LatestMessage.MessageType, g.MainThread.LatestMessage.Body),
-			LastModified: g.ModifiedTimestamp,
-			UnreadCount:  unread,
-			HasVoice:     len(g.PartySessions) > 0,
+			GroupID:          g.GroupID,
+			GroupName:        g.GroupName.Value,
+			Members:          members,
+			MemberAccountIDs: memberIDs,
+			LastMessage:      NormalizeMessageBody(g.MainThread.LatestMessage.MessageType, g.MainThread.LatestMessage.Body),
+			LastModified:     g.ModifiedTimestamp,
+			UnreadCount:      unread,
+			HasVoice:         len(g.PartySessions) > 0,
+			PartySessionID:   partySessionID,
 		})
 	}
 	return threads, nil
@@ -153,7 +174,9 @@ func (c *ChatClient) GetMessages(ctx context.Context, groupID, cursor string, li
 			Body        string `json:"body"`
 			CreatedAt   string `json:"createdTimestamp"`
 		} `json:"messages"`
-		Next string `json:"next"`
+		Previous         string `json:"previous"`
+		Next             string `json:"next"`
+		ReachedEndOfPage bool   `json:"reachedEndOfPage"`
 	}
 	if err := c.authedJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
 		return MessagePage{}, err
@@ -173,9 +196,19 @@ func (c *ChatClient) GetMessages(ctx context.Context, groupID, cursor string, li
 			CreatedAt:    m.CreatedAt,
 		})
 	}
+	// Sony's gamingLoungeGroups returns "previous" for older-message cursor (?before=<previous>)
+	// and sets reachedEndOfPage=true once the oldest message has been returned.
+	olderCursor := ""
+	if !resp.ReachedEndOfPage && len(msgs) > 0 {
+		if resp.Previous != "" {
+			olderCursor = resp.Previous
+		} else if resp.Next != "" {
+			olderCursor = resp.Next
+		}
+	}
 	return MessagePage{
 		Messages:   msgs,
-		NextCursor: resp.Next,
+		NextCursor: olderCursor,
 	}, nil
 }
 
@@ -205,12 +238,33 @@ func (c *ChatClient) SendMessage(ctx context.Context, groupID, body string) erro
 	if body == "" {
 		return fmt.Errorf("psn chat: empty message body")
 	}
-	path := fmt.Sprintf("%s/%s/threads/%s/messages", epLoungeGroups, url.PathEscape(groupID), url.PathEscape(groupID))
+	// Sony's gamingLoungeGroups POST endpoint uses /groups/{id}/threads/{id}/messages (no /members/me).
+	path := fmt.Sprintf("%s/%s/threads/%s/messages", epLoungeGroupsRoot, url.PathEscape(groupID), url.PathEscape(groupID))
 	payload := map[string]any{
 		"messageType": msgTypeText,
 		"body":        body,
 	}
 	return c.authedJSON(ctx, http.MethodPost, path, payload, nil)
+}
+
+func (c *ChatClient) CreateDMGroup(ctx context.Context, accountID string) (string, error) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return "", fmt.Errorf("psn chat: missing accountId")
+	}
+	payload := map[string]any{
+		"invitees": []map[string]string{{"accountId": accountID}},
+	}
+	var resp struct {
+		GroupID string `json:"groupId"`
+	}
+	if err := c.authedJSON(ctx, http.MethodPost, epLoungeGroupsRoot, payload, &resp); err != nil {
+		return "", err
+	}
+	if resp.GroupID == "" {
+		return "", fmt.Errorf("psn chat: empty groupId returned")
+	}
+	return resp.GroupID, nil
 }
 
 func (c *ChatClient) StartGroupVoice(ctx context.Context, groupID string) (PartySummary, error) {

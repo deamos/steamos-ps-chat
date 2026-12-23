@@ -1,13 +1,20 @@
 import { ButtonItem, Dropdown, PanelSection, PanelSectionRow, ToggleField } from "@decky/ui";
 import React, { useEffect, useState } from "react";
+import pkg from "../../package.json";
 import { api } from "../api/client";
 import type { AudioDevice } from "../types";
 
 interface SettingsPaneProps {
+  disconnected: boolean;
+  onConnectionChanged: () => void;
   onSignedOut: () => void;
 }
 
-export const SettingsPane: React.FC<SettingsPaneProps> = ({ onSignedOut }) => {
+export const SettingsPane: React.FC<SettingsPaneProps> = ({
+  disconnected,
+  onConnectionChanged,
+  onSignedOut,
+}) => {
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [inputId, setInputId] = useState("default");
   const [outputId, setOutputId] = useState("default");
@@ -97,12 +104,43 @@ export const SettingsPane: React.FC<SettingsPaneProps> = ({ onSignedOut }) => {
         <ButtonItem
           layout="below"
           onClick={async () => {
+            if (disconnected) {
+              await api.connectPsn();
+            } else {
+              await api.disconnectPsn();
+            }
+            onConnectionChanged();
+          }}
+        >
+          {disconnected ? "Connect to PlayStation Network" : "Disconnect (Keep Login)"}
+        </ButtonItem>
+      </PanelSectionRow>
+
+      <PanelSectionRow>
+        <ButtonItem
+          layout="below"
+          onClick={async () => {
             await api.signOut();
             onSignedOut();
           }}
         >
           Sign Out & Purge Local PSN Tokens
         </ButtonItem>
+      </PanelSectionRow>
+
+      <PanelSectionRow>
+        <div
+          style={{
+            width: "100%",
+            textAlign: "center",
+            fontSize: "10px",
+            opacity: 0.5,
+            paddingTop: "6px",
+            borderTop: "1px solid rgba(255,255,255,0.08)",
+          }}
+        >
+          PS5 Chat v{pkg.version}
+        </div>
       </PanelSectionRow>
     </PanelSection>
   );
