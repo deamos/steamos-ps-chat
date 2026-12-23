@@ -76,7 +76,7 @@ func TestPipeWireSetGameVoiceMixAppliesSinkInputVolumes(t *testing.T) {
 	runner := func(ctx context.Context, name string, args ...string) (string, error) {
 		calls = append(calls, append([]string{name}, args...))
 		if name == "pactl" && len(args) >= 3 && args[2] == "sink-inputs" {
-			return "42\t0\t12\tprotocol-native.c\tfloat32le 2ch 48000Hz\n99\t0\t15\tPS5 Party Chat\tfloat32le 2ch 48000Hz\n", nil
+			return "42\t0\t12\tprotocol-native.c\tfloat32le 2ch 48000Hz\n99\t0\t15\tPS Party Chat\tfloat32le 2ch 48000Hz\n", nil
 		}
 		return "", nil
 	}

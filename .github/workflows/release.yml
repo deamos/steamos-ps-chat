@@ -69,10 +69,10 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ps5-chat-${{ steps.meta.outputs.tag }}-linux-x86_64
+          name: ps-chat-${{ steps.meta.outputs.tag }}
           path: |
-            ps5-chat-linux-x86_64.zip
-            ps5-chat-linux-x86_64.zip.sha256
+            ps-chat.zip
+            ps-chat.zip.sha256
 
       - name: Publish GitHub Release
         if: steps.meta.outputs.exists == 'false'
@@ -82,9 +82,9 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           ARGS=(
             "$TAG"
-            ps5-chat-linux-x86_64.zip
-            ps5-chat-linux-x86_64.zip.sha256
-            --title "PS5 Chat ${TAG}"
+            ps-chat.zip
+            ps-chat.zip.sha256
+            --title "PS Chat ${TAG}"
             --generate-notes
             --target "${{ github.sha }}"
           )

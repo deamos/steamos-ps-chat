@@ -46,15 +46,15 @@ export function usePsnStore() {
         void refresh();
       } else if (ev.type === "message") {
         toaster.toast({
-          title: ev.sender ? `PS5 Chat • ${ev.sender}` : "New PS5 Message",
+          title: ev.sender ? `PS Chat • ${ev.sender}` : "New PS Message",
           body: ev.summary ?? "New message received",
         });
       } else if (ev.type === "party_updated" && ev.summary) {
-        toaster.toast({ title: "PS5 Party", body: ev.summary });
+        toaster.toast({ title: "PS Party", body: ev.summary });
       } else if (ev.type === "party_invite") {
-        toaster.toast({ title: "PS5 Party Invite", body: ev.summary ?? "New party invitation received" });
+        toaster.toast({ title: "PS Party Invite", body: ev.summary ?? "New party invitation received" });
       } else if (ev.type === "rejoin_available") {
-        toaster.toast({ title: "PS5 Party Disconnected", body: "Sleep/resume detected. Open PS5 Chat to rejoin." });
+        toaster.toast({ title: "PS Party Disconnected", body: "Sleep/resume detected. Open PS Chat to rejoin." });
       }
     });
     return () => {

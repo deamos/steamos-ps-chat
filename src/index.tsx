@@ -77,8 +77,8 @@ const Content: React.FC = () => {
 
   if (loading) {
     return (
-      <PanelSection title="PS5 Chat">
-        <div style={{ fontSize: "12px", padding: "8px" }}>Connecting to PS5 Chat daemon...</div>
+      <PanelSection title="PS Chat">
+        <div style={{ fontSize: "12px", padding: "8px" }}>Connecting to PS Chat daemon...</div>
       </PanelSection>
     );
   }
@@ -229,6 +229,7 @@ const Content: React.FC = () => {
       {tab === "settings" && (
         <SettingsPane
           disconnected={Boolean(state.disconnected)}
+          partySoundsEnabled={state.partySoundsEnabled !== false}
           onConnectionChanged={refresh}
           onSignedOut={refresh}
         />
@@ -251,7 +252,7 @@ class PluginErrorBoundary extends React.Component<
   render() {
     if (this.state.error) {
       return (
-        <PanelSection title="PS5 Chat Error">
+        <PanelSection title="PS Chat Error">
           <div style={{ fontSize: "12px", color: "#ff6b6b", padding: "8px", wordBreak: "break-word" }}>
             {this.state.error}
           </div>
@@ -265,14 +266,32 @@ class PluginErrorBoundary extends React.Component<
   }
 }
 
+const HeadsetIcon: React.FC = () => (
+  <svg
+    width="20"
+    height="20"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    style={{ display: "block" }}
+  >
+    <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+    <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z" />
+    <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+  </svg>
+);
+
 export default definePlugin(() => ({
-  name: "PS5 Chat",
-  titleView: <div>PS5 Chat</div>,
+  name: "PS Chat",
+  titleView: <div>PS Chat</div>,
   content: (
     <PluginErrorBoundary>
       <Content />
     </PluginErrorBoundary>
   ),
-  icon: <span>PS5</span>,
+  icon: <HeadsetIcon />,
   onDismantle() {},
 }));

@@ -6,12 +6,14 @@ import type { AudioDevice } from "../types";
 
 interface SettingsPaneProps {
   disconnected: boolean;
+  partySoundsEnabled: boolean;
   onConnectionChanged: () => void;
   onSignedOut: () => void;
 }
 
 export const SettingsPane: React.FC<SettingsPaneProps> = ({
   disconnected,
+  partySoundsEnabled: initialPartySoundsEnabled,
   onConnectionChanged,
   onSignedOut,
 }) => {
@@ -19,7 +21,12 @@ export const SettingsPane: React.FC<SettingsPaneProps> = ({
   const [inputId, setInputId] = useState("default");
   const [outputId, setOutputId] = useState("default");
   const [micAgcLocked, setMicAgcLocked] = useState(true);
+  const [partySoundsEnabled, setPartySoundsEnabled] = useState(initialPartySoundsEnabled);
   const [diag, setDiag] = useState<string>("");
+
+  useEffect(() => {
+    setPartySoundsEnabled(initialPartySoundsEnabled);
+  }, [initialPartySoundsEnabled]);
 
   useEffect(() => {
     void api.listAudioDevices().then((res) => {
@@ -77,7 +84,19 @@ export const SettingsPane: React.FC<SettingsPaneProps> = ({
           checked={micAgcLocked}
           onChange={async (val) => {
             setMicAgcLocked(val);
-            await api.setAudioDevices(inputId, outputId, val);
+            await api.setAudioDevices(inputId, outputId, val, partySoundsEnabled);
+          }}
+        />
+      </PanelSectionRow>
+
+      <PanelSectionRow>
+        <ToggleField
+          label="Party Join/Leave Sounds"
+          description="Play an audio chime when you or another member joins or leaves a party."
+          checked={partySoundsEnabled}
+          onChange={async (val) => {
+            setPartySoundsEnabled(val);
+            await api.setAudioDevices(inputId, outputId, micAgcLocked, val);
           }}
         />
       </PanelSectionRow>
@@ -139,7 +158,7 @@ export const SettingsPane: React.FC<SettingsPaneProps> = ({
             borderTop: "1px solid rgba(255,255,255,0.08)",
           }}
         >
-          PS5 Chat v{pkg.version}
+          PS Chat v{pkg.version}
         </div>
       </PanelSectionRow>
     </PanelSection>

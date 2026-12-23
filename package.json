@@ -1,7 +1,7 @@
 {
-  "name": "ps5-chat",
+  "name": "ps-chat",
   "version": "0.1.1",
-  "description": "SteamOS Decky Loader plugin for PS5 Text & Party Voice Chat",
+  "description": "SteamOS Decky Loader plugin for PlayStation Text & Party Voice Chat",
   "type": "module",
   "scripts": {
     "build": "rollup -c",

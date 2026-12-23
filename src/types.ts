@@ -103,6 +103,7 @@ export interface QRSessionInfo {
 export interface AppState {
   authenticated: boolean;
   disconnected?: boolean;
+  partySoundsEnabled?: boolean;
   settingsFilePath?: string;
   me?: SelfProfile;
   activeParty?: PartySummary;

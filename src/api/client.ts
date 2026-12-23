@@ -46,14 +46,19 @@ export const api = {
   setAudioMix: callable<[balance: number], VoiceState>("set_audio_mix"),
   listAudioDevices: callable<[], { devices: AudioDevice[] }>("list_audio_devices"),
   setAudioDevices: callable<
-    [inputId: string, outputId: string, micAgcLocked?: boolean],
+    [
+      inputId: string,
+      outputId: string,
+      micAgcLocked?: boolean,
+      partySoundsEnabled?: boolean,
+    ],
     { ok: boolean }
   >("set_audio_devices"),
   exportDiagnostics: callable<[], Record<string, unknown>>("export_diagnostics"),
   subscribeEvents: (cb: (ev: PsnEvent) => void): (() => void) => {
-    const listener = addEventListener<[PsnEvent]>("ps5_chat_event", cb);
+    const listener = addEventListener<[PsnEvent]>("ps_chat_event", cb);
     return () => {
-      removeEventListener("ps5_chat_event", listener);
+      removeEventListener("ps_chat_event", listener);
     };
   },
 };

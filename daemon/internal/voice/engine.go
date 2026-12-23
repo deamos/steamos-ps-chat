@@ -205,7 +205,7 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 			Channels:  2, // RFC 7587: WebRTC SDP advertises channels=2 even for mono Opus payloads
 		},
 		"audio",
-		"ps5-chat-mic",
+		"ps-chat-mic",
 	)
 	if err != nil {
 		_ = pc.Close()
@@ -258,9 +258,25 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 	})
 
 	pc.OnTrack(func(remoteTrack *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
-		log.Printf("[voice] OnTrack kind=%s codec=%s ssrc=%d", remoteTrack.Kind(), remoteTrack.Codec().MimeType, remoteTrack.SSRC())
+		log.Printf("[voice] OnTrack kind=%s codec=%s ssrc=%d stream=%q track=%q",
+			remoteTrack.Kind(), remoteTrack.Codec().MimeType, remoteTrack.SSRC(), remoteTrack.StreamID(), remoteTrack.ID())
 		if remoteTrack.Kind() == webrtc.RTPCodecTypeAudio {
-			go startRemotePlayback(watchCtx, outputDev, pulseEnv, remoteTrack, aStats)
+			streamID := remoteTrack.StreamID()
+			trackID := remoteTrack.ID()
+			fallbackID := fmt.Sprintf("ssrc:%d", remoteTrack.SSRC())
+			go startRemotePlayback(watchCtx, outputDev, pulseEnv, remoteTrack, aStats, func(speaking bool) {
+				e.mu.Lock()
+				bc := e.bridgeCtrl
+				e.mu.Unlock()
+				accID := ""
+				if bc != nil {
+					accID = bc.ResolveTrackAccountID(streamID, trackID)
+				}
+				if accID == "" {
+					accID = fallbackID
+				}
+				e.setParticipantSpeaking(partyID, accID, speaking)
+			})
 		}
 	})
 
@@ -719,6 +735,36 @@ func (e *Engine) SetAudioMix(balance float64) error {
 	e.state.AudioMixBalance = balance
 	e.mu.Unlock()
 	return e.cfg.AudioBridge.SetGameVoiceMix(balance)
+}
+
+func (e *Engine) setParticipantSpeaking(partyID, accountID string, speaking bool) {
+	e.mu.Lock()
+	if !e.state.Connected || e.state.PartyID != partyID {
+		e.mu.Unlock()
+		return
+	}
+	idx := -1
+	for i := range e.state.Participants {
+		if e.state.Participants[i].AccountID == accountID {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		e.state.Participants = append(e.state.Participants, ParticipantState{
+			AccountID: accountID,
+			VolumePct: 100,
+			Speaking:  speaking,
+		})
+	} else {
+		if e.state.Participants[idx].Speaking == speaking {
+			e.mu.Unlock()
+			return
+		}
+		e.state.Participants[idx].Speaking = speaking
+	}
+	e.mu.Unlock()
+	e.emit(VoiceEvent{Type: "voice_connected", PartyID: partyID})
 }
 
 func (e *Engine) State() VoiceState {

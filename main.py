@@ -28,25 +28,25 @@ class Plugin:
 
     async def _main(self) -> None:
         self._secret = secrets.token_hex(32)
-        src_binary = os.path.join(decky.DECKY_PLUGIN_DIR, "bin", "ps5-chat-daemon")
+        src_binary = os.path.join(decky.DECKY_PLUGIN_DIR, "bin", "ps-chat-daemon")
         settings_dir = decky.DECKY_PLUGIN_SETTINGS_DIR
         runtime_dir = getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "/tmp")
 
         # Execute from a runtime copy so Decky ZIP reinstalls never hit ETXTBSY
-        # when overwriting bin/ps5-chat-daemon in place.
+        # when overwriting bin/ps-chat-daemon in place.
         binary = src_binary
         if os.path.exists(src_binary):
             os.makedirs(runtime_dir, exist_ok=True)
-            runtime_bin = os.path.join(runtime_dir, f"ps5-chat-daemon-{os.getpid()}")
+            runtime_bin = os.path.join(runtime_dir, f"ps-chat-daemon-{os.getpid()}")
             shutil.copy2(src_binary, runtime_bin)
             os.chmod(runtime_bin, 0o755)
             binary = runtime_bin
             self._runtime_bin = runtime_bin
 
         env = os.environ.copy()
-        env["PS5_CHAT_IPC_SECRET"] = self._secret
+        env["PS_CHAT_IPC_SECRET"] = self._secret
 
-        decky.logger.info("Starting ps5-chat-daemon sidecar")
+        decky.logger.info("Starting ps-chat-daemon sidecar")
         self._proc = await asyncio.create_subprocess_exec(
             binary,
             "--settings-dir",
@@ -59,7 +59,7 @@ class Plugin:
         line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=10.0)
         banner = json.loads(line.decode("utf-8").strip())
         self._port = int(banner["port"])
-        decky.logger.info(f"ps5-chat-daemon listening on 127.0.0.1:{self._port}")
+        decky.logger.info(f"ps-chat-daemon listening on 127.0.0.1:{self._port}")
         if getattr(self._proc, "stdout", None) is not None and hasattr(self._proc.stdout, "read"):
             self._drain_tasks.append(asyncio.create_task(self._drain_stream(self._proc.stdout, False)))
         if getattr(self._proc, "stderr", None) is not None and hasattr(self._proc.stderr, "read"):
@@ -111,7 +111,7 @@ class Plugin:
         self._port = None
 
     async def _forward_event(self, payload: Dict[str, Any]) -> None:
-        await decky.emit("ps5_chat_event", payload)
+        await decky.emit("ps_chat_event", payload)
 
     async def _start_ws_listener(self) -> None:
         if aiohttp is None or self._port is None:
@@ -135,7 +135,7 @@ class Plugin:
         self, method: str, path: str, body: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         if self._port is None:
-            raise RuntimeError("ps5-chat-daemon is not running")
+            raise RuntimeError("ps-chat-daemon is not running")
         url = f"http://127.0.0.1:{self._port}{path}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Authorization": f"Bearer {self._secret}"}
@@ -241,6 +241,7 @@ class Plugin:
         input_id: str = "",
         output_id: str = "",
         mic_agc_locked: Optional[bool] = None,
+        party_sounds_enabled: Optional[bool] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {}
         if input_id:
@@ -249,6 +250,8 @@ class Plugin:
             payload["outputId"] = output_id
         if mic_agc_locked is not None:
             payload["micAgcLocked"] = mic_agc_locked
+        if party_sounds_enabled is not None:
+            payload["partySoundsEnabled"] = party_sounds_enabled
         return await self._call("POST", "/audio/devices", payload)
 
     async def export_diagnostics(self) -> Dict[str, Any]:

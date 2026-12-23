@@ -177,7 +177,7 @@ func (p *PipeWireBridge) SetGameVoiceMix(balance float64) error {
 		}
 		sinkInputID := fields[0]
 		targetVol := gameVol
-		if strings.Contains(strings.ToLower(line), "ps5 party chat") {
+		if strings.Contains(strings.ToLower(line), "ps party chat") {
 			targetVol = voiceVol
 		}
 		_, _ = p.run(context.Background(), "pactl", "set-sink-input-volume", sinkInputID, fmt.Sprintf("%d%%", targetVol))

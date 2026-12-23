@@ -31,6 +31,7 @@ type Deps struct {
 type AppState struct {
 	Authenticated         bool               `json:"authenticated"`
 	Disconnected          bool               `json:"disconnected"`
+	PartySoundsEnabled    bool               `json:"partySoundsEnabled"`
 	SettingsFilePath      string             `json:"settingsFilePath,omitempty"`
 	Me                    *psn.SelfProfile   `json:"me,omitempty"`
 	ActiveParty           *psn.PartySummary  `json:"activeParty,omitempty"`
@@ -48,6 +49,7 @@ type Server struct {
 
 	mu                    sync.RWMutex
 	disconnected          bool
+	partySoundsEnabled    bool
 	onlineStatus          psn.OnlineStatus
 	presenceWriteDegraded bool
 	activeParty           *psn.PartySummary
@@ -61,10 +63,11 @@ type Server struct {
 
 func NewServer(deps Deps) *Server {
 	s := &Server{
-		deps:            deps,
-		onlineStatus:    psn.StatusOnline,
-		lastSentByGroup: make(map[string]time.Time),
-		wsClients:       make(map[*websocket.Conn]struct{}),
+		deps:               deps,
+		partySoundsEnabled: true,
+		onlineStatus:       psn.StatusOnline,
+		lastSentByGroup:    make(map[string]time.Time),
+		wsClients:          make(map[*websocket.Conn]struct{}),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
@@ -72,12 +75,25 @@ func NewServer(deps Deps) *Server {
 	if deps.SettingsDir != "" {
 		if cfg, err := psn.ReadSettingsFile(deps.SettingsDir); err == nil {
 			s.disconnected = cfg.Disconnected
+			s.partySoundsEnabled = cfg.PartySoundsEnabled()
 		}
 	}
 	if deps.Voice != nil {
 		go s.forwardVoiceEvents()
 	}
 	return s
+}
+
+func (s *Server) playPartyChime(kind audio.ChimeKind) {
+	s.mu.RLock()
+	enabled := s.partySoundsEnabled
+	s.mu.RUnlock()
+	if !enabled {
+		return
+	}
+	if pw, ok := s.deps.Audio.(*audio.PipeWireBridge); ok {
+		pw.PlayChime(kind)
+	}
 }
 
 func (s *Server) IsDisconnected() bool {
@@ -221,6 +237,7 @@ func (s *Server) watchActivePartyRoster(ctx context.Context) {
 				missCount = 0
 				curr := make(map[string]string, len(p.Members))
 				var joined []string
+				var left []string
 				for _, m := range p.Members {
 					curr[m.AccountID] = m.OnlineID
 					if prevMembers != nil {
@@ -229,7 +246,14 @@ func (s *Server) watchActivePartyRoster(ctx context.Context) {
 						}
 					}
 				}
-				changed := prevMembers == nil || len(curr) != len(prevMembers) || len(joined) > 0
+				if prevMembers != nil {
+					for prevID, prevName := range prevMembers {
+						if _, stillHere := curr[prevID]; !stillHere && prevName != "" {
+							left = append(left, prevName)
+						}
+					}
+				}
+				changed := prevMembers == nil || len(curr) != len(prevMembers) || len(joined) > 0 || len(left) > 0
 				prevMembers = curr
 				if changed {
 					updated := p
@@ -241,6 +265,10 @@ func (s *Server) watchActivePartyRoster(ctx context.Context) {
 					summary := ""
 					if len(joined) > 0 {
 						summary = strings.Join(joined, ", ") + " joined your party"
+						s.playPartyChime(audio.ChimeJoin)
+					} else if len(left) > 0 {
+						summary = strings.Join(left, ", ") + " left your party"
+						s.playPartyChime(audio.ChimeLeave)
 					}
 					s.Broadcast(map[string]any{
 						"type":        "party_updated",
@@ -261,6 +289,7 @@ func (s *Server) watchActivePartyRoster(ctx context.Context) {
 						s.activeParty = nil
 					}
 					s.mu.Unlock()
+					s.playPartyChime(audio.ChimeLeave)
 					if s.deps.Voice != nil {
 						go func() {
 							bgCtx, c := context.WithTimeout(context.Background(), 4*time.Second)
@@ -377,6 +406,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	st := AppState{
 		Authenticated:         s.deps.Auth != nil && s.deps.Auth.IsAuthenticated(),
 		Disconnected:          s.disconnected,
+		PartySoundsEnabled:    s.partySoundsEnabled,
 		ActiveParty:           s.activeParty,
 		OnlineStatus:          s.onlineStatus,
 		PresenceWriteDegraded: s.presenceWriteDegraded,
@@ -658,6 +688,7 @@ func (s *Server) handleCreateParty(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.activeParty = &party
 	s.mu.Unlock()
+	s.playPartyChime(audio.ChimeJoin)
 	// Auto-join voice session on newly created party (non-fatal if rtcBridge is not yet active).
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Join(r.Context(), party.ID)
@@ -675,6 +706,7 @@ func (s *Server) handleJoinParty(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.activeParty = &party
 	s.mu.Unlock()
+	s.playPartyChime(audio.ChimeJoin)
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Join(r.Context(), party.ID)
 	}
@@ -714,6 +746,7 @@ func (s *Server) handleLeaveParty(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Notify UI immediately so Leave Party feels instant, then complete remote HTTP DELETEs asynchronously.
+	s.playPartyChime(audio.ChimeLeave)
 	s.Broadcast(map[string]any{
 		"type":    "party_left",
 		"partyId": partyID,
@@ -747,6 +780,7 @@ func (s *Server) handleRespondInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Accept && body.PartyID != "" && s.deps.Voice != nil {
+		s.playPartyChime(audio.ChimeJoin)
 		_ = s.deps.Voice.Join(r.Context(), body.PartyID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -859,6 +893,7 @@ func (s *Server) handleStartGroupVoice(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.activeParty = &party
 	s.mu.Unlock()
+	s.playPartyChime(audio.ChimeJoin)
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Join(r.Context(), party.ID)
 	}
@@ -918,9 +953,10 @@ func (s *Server) handleListAudioDevices(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleSetAudioDevices(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		InputID      string `json:"inputId"`
-		OutputID     string `json:"outputId"`
-		MicAGCLocked *bool  `json:"micAgcLocked"`
+		InputID            string `json:"inputId"`
+		OutputID           string `json:"outputId"`
+		MicAGCLocked       *bool  `json:"micAgcLocked"`
+		PartySoundsEnabled *bool  `json:"partySoundsEnabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -934,6 +970,18 @@ func (s *Server) handleSetAudioDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.MicAGCLocked != nil {
 		_ = s.deps.Audio.SetMicAGCLock(*body.MicAGCLocked)
+	}
+	if body.PartySoundsEnabled != nil {
+		val := *body.PartySoundsEnabled
+		s.mu.Lock()
+		s.partySoundsEnabled = val
+		s.mu.Unlock()
+		if s.deps.SettingsDir != "" {
+			_ = psn.UpdateSettingsFile(s.deps.SettingsDir, func(cfg *psn.SettingsFile) {
+				v := val
+				cfg.PartySounds = &v
+			})
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

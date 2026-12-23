@@ -53,6 +53,7 @@ type bridgeController struct {
 	bridgeReadyPeers map[string]bool
 	partReadyPeers   map[string]bool
 	peerIdentities   map[string]string // remotePeerID -> deviceUniqueId
+	peerAccounts     map[string]string // remotePeerID -> accountId
 	announcements    map[string]peerAnnouncement
 	announcements1   map[string]peerAnnouncement
 	peerChannels     map[string]*peerCtrl
@@ -98,6 +99,7 @@ func newBridgeController(
 		bridgeReadyPeers: make(map[string]bool),
 		partReadyPeers:   make(map[string]bool),
 		peerIdentities:   make(map[string]string),
+		peerAccounts:     make(map[string]string),
 		announcements:    make(map[string]peerAnnouncement),
 		announcements1:   make(map[string]peerAnnouncement),
 		peerChannels:     make(map[string]*peerCtrl),
@@ -130,6 +132,30 @@ func (bc *bridgeController) SetSelfMeta(meta SelfPeerMeta) {
 	bc.mu.Unlock()
 }
 
+// ResolveTrackAccountID maps a remote WebRTC audio track (by streamID / trackID)
+// to a PSN accountId using peer metadata learned from rtcBridge events.
+func (bc *bridgeController) ResolveTrackAccountID(streamID, trackID string) string {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+	for pid, accID := range bc.peerAccounts {
+		if accID == "" {
+			continue
+		}
+		if (streamID != "" && (strings.Contains(streamID, pid) || strings.Contains(streamID, accID))) ||
+			(trackID != "" && (strings.Contains(trackID, pid) || strings.Contains(trackID, accID))) {
+			return accID
+		}
+	}
+	if len(bc.peerAccounts) == 1 {
+		for _, accID := range bc.peerAccounts {
+			if accID != "" {
+				return accID
+			}
+		}
+	}
+	return ""
+}
+
 func (bc *bridgeController) MarkAnswerSubmitted() {
 	bc.mu.Lock()
 	bc.answerSubmitted = true
@@ -159,7 +185,7 @@ func (bc *bridgeController) DebugSummary() string {
 		reg = "err"
 	}
 	duidTag := "duid=ok"
-	if bc.meta.DeviceUniqueID == "" || bc.meta.DeviceUniqueID == "ps5-chat-deck" {
+	if bc.meta.DeviceUniqueID == "" || bc.meta.DeviceUniqueID == "ps-chat-deck" {
 		duidTag = "duid=fb"
 	}
 	s := fmt.Sprintf("dc=%s/%d cfg=%d/2 reg=%s %s p=%d/%d/%d pub=%d",
@@ -352,6 +378,7 @@ func (bc *bridgeController) handleBridgeMessage(data []byte) {
 			} `json:"offer"`
 			Peer *struct {
 				PeerID            string   `json:"peerId"`
+				AccountID         string   `json:"accountId"`
 				DataChannelLabels []string `json:"dataChannelLabels"`
 				DataChannel       *struct {
 					SID                  string `json:"sid"`
@@ -361,7 +388,8 @@ func (bc *bridgeController) handleBridgeMessage(data []byte) {
 				} `json:"dataChannel"`
 			} `json:"peer"`
 			OtherPeers []struct {
-				PeerID string `json:"peerId"`
+				PeerID    string `json:"peerId"`
+				AccountID string `json:"accountId"`
 			} `json:"otherPeers"`
 		} `json:"payload"`
 	}
@@ -493,6 +521,7 @@ func (bc *bridgeController) handleBridgeMessage(data []byte) {
 			pid := env.Payload.Peer.PeerID
 			delete(bc.knownPeers, pid)
 			delete(bc.peerIdentities, pid)
+			delete(bc.peerAccounts, pid)
 			delete(bc.bridgeReadyPeers, pid)
 			delete(bc.partReadyPeers, pid)
 			delete(bc.announcements, pid)
@@ -530,6 +559,9 @@ func (bc *bridgeController) handleBridgeMessage(data []byte) {
 			if op.PeerID != "" && op.PeerID != bc.meta.PeerID {
 				bc.knownPeers[op.PeerID] = true
 				bc.bridgeReadyPeers[op.PeerID] = true
+				if op.AccountID != "" {
+					bc.peerAccounts[op.PeerID] = op.AccountID
+				}
 				if _, hasID := bc.peerIdentities[op.PeerID]; !hasID {
 					needIdentRefresh = true
 				}
@@ -544,6 +576,9 @@ func (bc *bridgeController) handleBridgeMessage(data []byte) {
 			label := ch.Label
 			if pid != bc.meta.PeerID {
 				bc.knownPeers[pid] = true
+				if env.Payload.Peer.AccountID != "" {
+					bc.peerAccounts[pid] = env.Payload.Peer.AccountID
+				}
 				if _, hasID := bc.peerIdentities[pid]; !hasID {
 					needIdentRefresh = true
 				}
@@ -874,7 +909,7 @@ func (bc *bridgeController) buildUserTableLocked(seq int) []byte {
 	}
 	ident := bc.meta.DeviceUniqueID
 	if ident == "" {
-		ident = "ps5-chat-deck"
+		ident = "ps-chat-deck"
 	}
 	user := map[string]any{
 		"account_id": acctID,

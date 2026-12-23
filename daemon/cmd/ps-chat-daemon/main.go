@@ -23,9 +23,9 @@ func main() {
 	settingsDir := flag.String("settings-dir", ".", "directory for encrypted credential vault")
 	flag.Parse()
 
-	secret := os.Getenv("PS5_CHAT_IPC_SECRET")
+	secret := os.Getenv("PS_CHAT_IPC_SECRET")
 	if secret == "" {
-		fmt.Fprintln(os.Stderr, "PS5_CHAT_IPC_SECRET environment variable is required")
+		fmt.Fprintln(os.Stderr, "PS_CHAT_IPC_SECRET environment variable is required")
 		os.Exit(2)
 	}
 

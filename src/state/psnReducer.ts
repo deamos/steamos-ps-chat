@@ -4,6 +4,7 @@ export function createInitialState(): AppState {
   return {
     authenticated: false,
     disconnected: false,
+    partySoundsEnabled: true,
     onlineStatus: "online",
     presenceWriteDegraded: false,
     friends: [],
@@ -27,6 +28,7 @@ export function normalizeAppState(raw: Partial<AppState> | null | undefined): Ap
   return {
     authenticated: Boolean(raw.authenticated),
     disconnected: Boolean(raw.disconnected),
+    partySoundsEnabled: raw.partySoundsEnabled !== false,
     settingsFilePath: raw.settingsFilePath,
     me: raw.me && typeof raw.me === "object" ? raw.me : undefined,
     activeParty:

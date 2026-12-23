@@ -15,6 +15,14 @@ type SettingsFile struct {
 	NPSSO        string `json:"npsso"`
 	Disconnected bool   `json:"disconnected,omitempty"`
 	LoggedOut    bool   `json:"loggedOut,omitempty"`
+	PartySounds  *bool  `json:"partySounds,omitempty"`
+}
+
+func (s SettingsFile) PartySoundsEnabled() bool {
+	if s.PartySounds == nil {
+		return true
+	}
+	return *s.PartySounds
 }
 
 func SettingsFilePath(dir string) string {

@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 def install_fake_decky():
     fake = types.ModuleType("decky")
-    fake.DECKY_PLUGIN_DIR = "/tmp/ps5-chat-plugin"
-    fake.DECKY_PLUGIN_SETTINGS_DIR = "/tmp/ps5-chat-settings"
-    fake.DECKY_PLUGIN_RUNTIME_DIR = "/tmp/ps5-chat-runtime"
+    fake.DECKY_PLUGIN_DIR = "/tmp/ps-chat-plugin"
+    fake.DECKY_PLUGIN_SETTINGS_DIR = "/tmp/ps-chat-settings"
+    fake.DECKY_PLUGIN_RUNTIME_DIR = "/tmp/ps-chat-runtime"
     fake.logger = MagicMock()
     fake.emit = AsyncMock()
     sys.modules["decky"] = fake
@@ -56,8 +56,8 @@ class TestMainSupervisor(unittest.IsolatedAsyncioTestCase):
         with patch("asyncio.create_subprocess_exec", side_effect=fake_exec), \
              patch.object(plugin, "_start_ws_listener", new=AsyncMock()):
             await plugin._main()
-            self.assertIn("PS5_CHAT_IPC_SECRET", captured["env"])
-            secret = captured["env"]["PS5_CHAT_IPC_SECRET"]
+            self.assertIn("PS_CHAT_IPC_SECRET", captured["env"])
+            secret = captured["env"]["PS_CHAT_IPC_SECRET"]
             self.assertGreaterEqual(len(secret), 32)
             # Secret must never be passed on CLI argv
             self.assertNotIn(secret, " ".join(str(a) for a in captured["args"]))
@@ -101,7 +101,7 @@ class TestMainSupervisor(unittest.IsolatedAsyncioTestCase):
 
             await plugin._forward_event({"type": "message", "groupId": "grp-1"})
             self.decky.emit.assert_awaited_once_with(
-                "ps5_chat_event", {"type": "message", "groupId": "grp-1"}
+                "ps_chat_event", {"type": "message", "groupId": "grp-1"}
             )
         finally:
             srv.shutdown()

@@ -332,3 +332,59 @@ func TestIPCInviteToParty(t *testing.T) {
 		t.Fatalf("invited = %+v, want [333 444]", invited)
 	}
 }
+
+func TestIPCPartySoundsSettingDefaultsTrueAndPersists(t *testing.T) {
+	settingsDir := t.TempDir()
+	v, err := vault.New(settingsDir)
+	if err != nil {
+		t.Fatalf("vault.New: %v", err)
+	}
+	am := psn.NewAuthManager(v, psn.NewHTTPClient(nil), "http://127.0.0.1:1")
+	pw := audio.NewPipeWireBridge(nil)
+	ve := voice.NewEngine(voice.EngineConfig{AudioBridge: pw, Signaler: voice.NewStubSignaler()})
+	t.Cleanup(func() { _ = ve.Close() })
+
+	srv1 := ipc.NewServer(ipc.Deps{Secret: "sec", SettingsDir: settingsDir, Auth: am, Voice: ve, Audio: pw})
+	ts1 := httptest.NewServer(srv1.Handler())
+	defer ts1.Close()
+
+	// Default should be true.
+	req, _ := http.NewRequest(http.MethodGet, ts1.URL+"/state", nil)
+	req.Header.Set("Authorization", "Bearer sec")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /state: %v", err)
+	}
+	var st1 ipc.AppState
+	_ = json.NewDecoder(resp.Body).Decode(&st1)
+	resp.Body.Close()
+	if !st1.PartySoundsEnabled {
+		t.Fatalf("expected PartySoundsEnabled default true")
+	}
+
+	// Toggle off via POST /audio/devices and verify persistence on a restarted server.
+	req, _ = http.NewRequest(http.MethodPost, ts1.URL+"/audio/devices", strings.NewReader(`{"partySoundsEnabled":false}`))
+	req.Header.Set("Authorization", "Bearer sec")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /audio/devices: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	srv2 := ipc.NewServer(ipc.Deps{Secret: "sec", SettingsDir: settingsDir, Auth: am, Voice: ve, Audio: pw})
+	ts2 := httptest.NewServer(srv2.Handler())
+	defer ts2.Close()
+
+	req, _ = http.NewRequest(http.MethodGet, ts2.URL+"/state", nil)
+	req.Header.Set("Authorization", "Bearer sec")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /state 2: %v", err)
+	}
+	var st2 ipc.AppState
+	_ = json.NewDecoder(resp.Body).Decode(&st2)
+	resp.Body.Close()
+	if st2.PartySoundsEnabled {
+		t.Fatalf("expected PartySoundsEnabled=false to persist across restart")
+	}
+}

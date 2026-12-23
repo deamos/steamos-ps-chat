@@ -11,4 +11,4 @@ __pycache__/
 *.pyc
 .pytest_cache/
 daemon/psn-spike
-daemon/ps5-chat-daemon
+daemon/ps-chat-daemon

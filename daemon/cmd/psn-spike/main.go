@@ -23,7 +23,7 @@ func main() {
 	if err != nil {
 		cacheDir = os.TempDir()
 	}
-	vaultDir := filepath.Join(cacheDir, "ps5-chat-spike")
+	vaultDir := filepath.Join(cacheDir, "ps-chat-spike")
 	v, _, err := vault.NewOrRecover(vaultDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "vault init failed: %v\n", err)

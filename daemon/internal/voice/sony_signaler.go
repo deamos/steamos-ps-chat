@@ -286,7 +286,7 @@ func (s *SonyRTCSignaler) FetchOffer(ctx context.Context, partyID string) (strin
 		}
 	}
 	if selfDUID == "" {
-		selfDUID = "ps5-chat-deck"
+		selfDUID = "ps-chat-deck"
 	}
 
 	// Activate voice on our party membership before creating the rtcBridge peer.

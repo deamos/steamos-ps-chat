@@ -76,7 +76,7 @@ func startMicCapture(
 		"--channels=1",
 		"--raw",
 		"--latency-msec=20",
-		"--stream-name=PS5 Party Mic",
+		"--stream-name=PS Party Mic",
 	}
 	if deviceID != "" && deviceID != "default" {
 		args = append(args, "--device="+deviceID)
@@ -159,9 +159,13 @@ func startRemotePlayback(
 	env []string,
 	remoteTrack *webrtc.TrackRemote,
 	stats *audioStats,
+	onSpeaking func(speaking bool),
 ) {
 	if stats != nil {
 		stats.remoteTrks.Add(1)
+	}
+	if onSpeaking != nil {
+		defer onSpeaking(false)
 	}
 	dec, err := opus.NewDecoderWithOutput(opusSampleRate, opusChannels)
 	if err != nil {
@@ -178,7 +182,7 @@ func startRemotePlayback(
 		"--channels=1",
 		"--raw",
 		"--latency-msec=40",
-		"--stream-name=PS5 Party Chat",
+		"--stream-name=PS Party Chat",
 	}
 	if deviceID != "" && deviceID != "default" {
 		args = append(args, "--device="+deviceID)
@@ -209,6 +213,8 @@ func startRemotePlayback(
 	pcmOut := make([]int16, 5760) // up to 120ms @ 48kHz
 	rawOut := make([]byte, len(pcmOut)*2)
 	loggedFirst := false
+	var lastVoice time.Time
+	currentlySpeaking := false
 
 	for {
 		if ctx.Err() != nil {
@@ -237,8 +243,23 @@ func startRemotePlayback(
 			log.Printf("[voice] remote audio playing! pt=%d payloadLen=%d samples=%d", pkt.PayloadType, len(pkt.Payload), samples)
 			loggedFirst = true
 		}
+		var sumSq float64
 		for i := 0; i < samples; i++ {
-			binary.LittleEndian.PutUint16(rawOut[i*2:], uint16(pcmOut[i]))
+			s := pcmOut[i]
+			binary.LittleEndian.PutUint16(rawOut[i*2:], uint16(s))
+			f := float64(s) / 32768.0
+			sumSq += f * f
+		}
+		if onSpeaking != nil {
+			rms := math.Sqrt(sumSq / float64(samples))
+			if rms > 0.015 {
+				lastVoice = time.Now()
+			}
+			nowSpeaking := !lastVoice.IsZero() && time.Since(lastVoice) < 350*time.Millisecond
+			if nowSpeaking != currentlySpeaking {
+				currentlySpeaking = nowSpeaking
+				onSpeaking(nowSpeaking)
+			}
 		}
 		if _, err := stdin.Write(rawOut[:samples*2]); err != nil {
 			if stats != nil && ctx.Err() == nil {

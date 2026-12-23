@@ -2,7 +2,7 @@
 
 build-daemon:
 	mkdir -p bin
-	cd daemon && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../bin/ps5-chat-daemon ./cmd/ps5-chat-daemon
+	cd daemon && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../bin/ps-chat-daemon ./cmd/ps-chat-daemon
 
 build-spike:
 	mkdir -p bin
@@ -24,4 +24,4 @@ package: build-daemon build-ui
 	bash scripts/package-release.sh
 
 clean:
-	rm -rf bin dist ps5-chat-*.zip ps5-chat-*.sha256
+	rm -rf bin dist ps-chat*.zip ps-chat*.sha256

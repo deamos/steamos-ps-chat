@@ -241,74 +241,147 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
               <div style={{ fontSize: "11px", opacity: 0.75, fontWeight: 600 }}>
                 In Party ({Math.max(1, activeParty.members.length)}/{activeParty.maxMembers || 16})
               </div>
-              {(activeParty.members.length > 0
-                ? activeParty.members
-                : me?.onlineId
-                  ? [{ accountId: me.accountId, onlineId: me.onlineId, isHost: true, muted: voice.selfMuted, speaking: false }]
-                  : []
-              ).map((m) => {
-                const avatar = avatarByOnlineId.get((m.onlineId || "").toLowerCase());
-                return (
-                  <div
-                    key={m.accountId || m.onlineId}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "8px",
-                      padding: "4px 6px",
-                      borderRadius: "6px",
-                      background: "rgba(255,255,255,0.05)",
-                    }}
-                  >
-                    {avatar ? (
-                      <img
-                        src={avatar}
-                        alt={m.onlineId}
-                        style={{
-                          width: "24px",
-                          height: "24px",
-                          borderRadius: "50%",
-                          objectFit: "cover",
-                          flexShrink: 0,
-                        }}
-                      />
-                    ) : (
+              {(() => {
+                const members =
+                  activeParty.members.length > 0
+                    ? activeParty.members
+                    : me?.onlineId
+                      ? [
+                          {
+                            accountId: me.accountId,
+                            onlineId: me.onlineId,
+                            isHost: true,
+                            muted: voice.selfMuted,
+                            speaking: Boolean(voice.selfSpeaking),
+                          },
+                        ]
+                      : [];
+                const voiceByAcc = new Map(
+                  (voice.participants ?? []).map((p) => [p.accountId, p])
+                );
+                const otherMembers = members.filter(
+                  (mem) =>
+                    !(
+                      (me?.accountId && mem.accountId === me.accountId) ||
+                      (me?.onlineId &&
+                        (mem.onlineId || "").toLowerCase() === me.onlineId.toLowerCase())
+                    )
+                );
+                const anyFallbackSpeaking = (voice.participants ?? []).some(
+                  (p) => p.accountId.startsWith("ssrc:") && p.speaking
+                );
+
+                return members.map((m) => {
+                  const isMe = Boolean(
+                    (me?.accountId && m.accountId === me.accountId) ||
+                      (me?.onlineId &&
+                        (m.onlineId || "").toLowerCase() === me.onlineId.toLowerCase())
+                  );
+                  const vp = m.accountId ? voiceByAcc.get(m.accountId) : undefined;
+                  const isMuted = isMe ? voice.selfMuted : Boolean(vp?.muted ?? m.muted);
+                  const isSpeaking = isMe
+                    ? Boolean(voice.connected && !voice.selfMuted && voice.selfSpeaking)
+                    : Boolean(
+                        vp?.speaking ||
+                          m.speaking ||
+                          (otherMembers.length === 1 && anyFallbackSpeaking)
+                      );
+                  const avatar = avatarByOnlineId.get((m.onlineId || "").toLowerCase());
+                  return (
+                    <div
+                      key={m.accountId || m.onlineId}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        padding: "4px 6px",
+                        borderRadius: "6px",
+                        background: isSpeaking
+                          ? "rgba(63,185,80,0.16)"
+                          : "rgba(255,255,255,0.05)",
+                        border: isSpeaking
+                          ? "1px solid rgba(63,185,80,0.55)"
+                          : "1px solid transparent",
+                        transition: "background 120ms ease, border-color 120ms ease",
+                      }}
+                    >
+                      {avatar ? (
+                        <img
+                          src={avatar}
+                          alt={m.onlineId}
+                          style={{
+                            width: "24px",
+                            height: "24px",
+                            borderRadius: "50%",
+                            objectFit: "cover",
+                            flexShrink: 0,
+                            boxShadow: isSpeaking ? "0 0 0 2px #3fb950" : "none",
+                          }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            width: "24px",
+                            height: "24px",
+                            borderRadius: "50%",
+                            background: "#2d3748",
+                            color: "#fff",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            fontSize: "9px",
+                            fontWeight: 700,
+                            flexShrink: 0,
+                            boxShadow: isSpeaking ? "0 0 0 2px #3fb950" : "none",
+                          }}
+                        >
+                          {(m.onlineId || "PS").slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
                       <div
                         style={{
-                          width: "24px",
-                          height: "24px",
-                          borderRadius: "50%",
-                          background: "#2d3748",
-                          color: "#fff",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          fontSize: "9px",
-                          fontWeight: 700,
+                          fontSize: "12px",
+                          fontWeight: isSpeaking ? 600 : 400,
+                          flex: 1,
+                          minWidth: 0,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {m.onlineId}
+                        {isMe ? " (You)" : ""}
+                      </div>
+                      <span
+                        style={{
+                          fontSize: "10px",
+                          fontWeight: isSpeaking ? 700 : 500,
+                          color: isMuted ? "#ff7b72" : isSpeaking ? "#3fb950" : "rgba(255,255,255,0.7)",
                           flexShrink: 0,
                         }}
                       >
-                        {(m.onlineId || "PS").slice(0, 2).toUpperCase()}
-                      </div>
-                    )}
-                    <div style={{ fontSize: "12px", flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {m.onlineId}
-                      {me?.onlineId && m.onlineId.toLowerCase() === me.onlineId.toLowerCase()
-                        ? " (You)"
-                        : ""}
+                        {isMuted ? "Muted" : isSpeaking ? "🎙 Speaking" : "In Voice"}
+                      </span>
                     </div>
-                    <span style={{ fontSize: "10px", opacity: 0.7 }}>
-                      {m.muted ? "Muted" : m.speaking ? "Speaking" : "In Voice"}
-                    </span>
-                  </div>
-                );
-              })}
+                  );
+                });
+              })()}
             </div>
           </PanelSectionRow>
 
           {invitableFriends.length > 0 && (
             <PanelSectionRow>
-              <div style={{ display: "flex", flexDirection: "column", gap: "6px", width: "100%" }}>
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "8px",
+                  width: "100%",
+                  marginTop: "10px",
+                  paddingTop: "10px",
+                  paddingBottom: "4px",
+                  borderTop: "1px solid rgba(255,255,255,0.08)",
+                }}
+              >
                 <Focusable
                   flow-children="horizontal"
                   style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}
@@ -333,7 +406,7 @@ export const PartiesPane: React.FC<PartiesPaneProps> = ({
                   </FocusItem>
                 </Focusable>
                 {showInviteFriends && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "4px", width: "100%" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px", width: "100%", paddingTop: "2px" }}>
                     {invitableFriends.map((f) => (
                       <Focusable
                         key={f.accountId}
