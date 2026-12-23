@@ -1,32 +1,94 @@
-name: Build & Package Release
+name: Build & Publish Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: ["main"]
+    paths:
+      - "package.json"
   workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Mark this GitHub Release as a pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
 
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version from package.json
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${TAG} already exists; will build & test only."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Preparing new release ${TAG}."
+          fi
+
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
+          cache-dependency-path: daemon/go.sum
+
       - uses: pnpm/action-setup@v4
         with:
           version: 9
+
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: pnpm
-      - run: make test-go
-      - run: make test-py
-      - run: pnpm install --frozen-lockfile && pnpm test && pnpm run typecheck
-      - run: bash scripts/package-release.sh
+
+      - name: Run Go tests
+        run: make test-go
+
+      - name: Run Python tests
+        run: make test-py
+
+      - name: Install frontend dependencies & test
+        run: pnpm install --frozen-lockfile && pnpm run typecheck && pnpm test
+
+      - name: Package release ZIP
+        run: bash scripts/package-release.sh
+
       - uses: actions/upload-artifact@v4
         with:
-          name: ps5-chat-linux-x86_64
+          name: ps5-chat-${{ steps.meta.outputs.tag }}-linux-x86_64
           path: |
             ps5-chat-linux-x86_64.zip
             ps5-chat-linux-x86_64.zip.sha256
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ARGS=(
+            "$TAG"
+            ps5-chat-linux-x86_64.zip
+            ps5-chat-linux-x86_64.zip.sha256
+            --title "PS5 Chat ${TAG}"
+            --generate-notes
+            --target "${{ github.sha }}"
+          )
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          gh release create "${ARGS[@]}"
