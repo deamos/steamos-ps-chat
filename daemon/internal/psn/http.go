@@ -128,8 +128,8 @@ func retryDelay(resp *http.Response, base time.Duration, attempt int) time.Durat
 	if ra := resp.Header.Get("Retry-After"); ra != "" {
 		if secs, err := strconv.Atoi(ra); err == nil && secs >= 0 {
 			d := time.Duration(secs) * time.Second
-			if d > 30*time.Second {
-				return 30 * time.Second
+			if d > 10*time.Minute {
+				return 10 * time.Minute
 			}
 			return d
 		}

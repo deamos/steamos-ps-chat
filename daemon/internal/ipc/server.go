@@ -5,8 +5,10 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +62,7 @@ type Server struct {
 	cachedThreads         []psn.ChatThread
 	cachedThreadsAt       time.Time
 	threadsBackoffUntil   time.Time
+	threadsBackoffStep    int
 
 	wsMu      sync.Mutex
 	wsClients map[*websocket.Conn]struct{}
@@ -81,6 +84,14 @@ func NewServer(deps Deps) *Server {
 		if cfg, err := psn.ReadSettingsFile(deps.SettingsDir); err == nil {
 			s.disconnected = cfg.Disconnected
 			s.partySoundsEnabled = cfg.PartySoundsEnabled()
+		}
+		if tc, ok := loadThreadsCache(deps.SettingsDir); ok {
+			s.cachedThreads = tc.Threads
+			s.cachedThreadsAt = tc.CachedAt
+			if time.Now().Before(tc.ThreadsBackoffUntil) {
+				s.threadsBackoffUntil = tc.ThreadsBackoffUntil
+				s.threadsBackoffStep = tc.ThreadsBackoffStep
+			}
 		}
 	}
 	if deps.Voice != nil {
@@ -123,8 +134,66 @@ func (s *Server) StartEvents(ctx context.Context) {
 	go s.watchChatMessages(ctx)
 }
 
+var retryAfterRe = regexp.MustCompile(`retry after ([0-9a-z]+)`)
+
+const (
+	threadsCacheTTL        = 45 * time.Second
+	threadsBackoffBase     = 60 * time.Second
+	threadsBackoffMax      = 10 * time.Minute
+	watchChatPollInterval  = 60 * time.Second
+)
+
+func (s *Server) recordThreadsError(source string, err error) {
+	if err == nil {
+		return
+	}
+	if !strings.Contains(err.Error(), "429") {
+		log.Printf("[ipc] %s failed: %v", source, err)
+		return
+	}
+	s.mu.Lock()
+	step := s.threadsBackoffStep
+	s.threadsBackoffStep++
+	delay := threadsBackoffBase << step
+	if delay > threadsBackoffMax || delay <= 0 {
+		delay = threadsBackoffMax
+	}
+	if m := retryAfterRe.FindStringSubmatch(err.Error()); len(m) == 2 {
+		if parsed, parseErr := time.ParseDuration(m[1]); parseErr == nil && parsed > delay {
+			delay = parsed
+			if delay > threadsBackoffMax {
+				delay = threadsBackoffMax
+			}
+		}
+	}
+	s.threadsBackoffUntil = time.Now().Add(delay)
+	snap := persistedThreadsCache{
+		Threads:             s.cachedThreads,
+		CachedAt:            s.cachedThreadsAt,
+		ThreadsBackoffUntil: s.threadsBackoffUntil,
+		ThreadsBackoffStep:  s.threadsBackoffStep,
+	}
+	s.mu.Unlock()
+	saveThreadsCache(s.deps.SettingsDir, snap)
+	log.Printf("[ipc] %s hit 429; backing off for %s (step %d): %v", source, delay, step+1, err)
+}
+
+func (s *Server) storeThreads(threads []psn.ChatThread) {
+	now := time.Now()
+	s.mu.Lock()
+	s.cachedThreads = threads
+	s.cachedThreadsAt = now
+	s.threadsBackoffUntil = time.Time{}
+	s.threadsBackoffStep = 0
+	s.mu.Unlock()
+	saveThreadsCache(s.deps.SettingsDir, persistedThreadsCache{
+		Threads:  threads,
+		CachedAt: now,
+	})
+}
+
 func (s *Server) watchChatMessages(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(watchChatPollInterval)
 	defer ticker.Stop()
 	var prevMod map[string]string
 	var myOnlineID string
@@ -143,7 +212,7 @@ func (s *Server) watchChatMessages(ctx context.Context) {
 				prevMod = nil
 				continue
 			}
-			if time.Now().Before(backoff) || (!lastFetch.IsZero() && time.Since(lastFetch) < 25*time.Second) {
+			if time.Now().Before(backoff) || (!lastFetch.IsZero() && time.Since(lastFetch) < threadsCacheTTL) {
 				continue
 			}
 			pollCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -154,20 +223,11 @@ func (s *Server) watchChatMessages(ctx context.Context) {
 			}
 			threads, err := s.deps.Chat.ListThreads(pollCtx)
 			if err != nil {
-				log.Printf("[ipc] watchChatMessages ListThreads failed: %v", err)
-				if strings.Contains(err.Error(), "429") {
-					s.mu.Lock()
-					s.threadsBackoffUntil = time.Now().Add(45 * time.Second)
-					s.mu.Unlock()
-				}
+				s.recordThreadsError("watchChatMessages ListThreads", err)
 				cancel()
 				continue
 			}
-			s.mu.Lock()
-			s.cachedThreads = threads
-			s.cachedThreadsAt = time.Now()
-			s.threadsBackoffUntil = time.Time{}
-			s.mu.Unlock()
+			s.storeThreads(threads)
 			if prevMod == nil {
 				prevMod = make(map[string]string, len(threads))
 				for _, t := range threads {
@@ -501,12 +561,13 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			backoff := s.threadsBackoffUntil
 			s.mu.RUnlock()
 
-			fresh := cached != nil && time.Since(cachedAt) < 25*time.Second
+			fresh := cached != nil && time.Since(cachedAt) < threadsCacheTTL
 			inBackoff := time.Now().Before(backoff)
 			if fresh || inBackoff {
 				threads = cached
 				if inBackoff && len(cached) == 0 {
-					threadsError = "Rate limited by PSN (429). Retrying shortly."
+					rem := int(time.Until(backoff).Seconds()) + 1
+					threadsError = fmt.Sprintf("Rate limited by PSN (429). Retrying in %ds.", rem)
 				}
 			} else {
 				wg.Add(1)
@@ -514,23 +575,14 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 					defer wg.Done()
 					t, err := s.deps.Chat.ListThreads(ctx)
 					if err != nil {
-						log.Printf("[ipc] ListThreads failed: %v", err)
-						if strings.Contains(err.Error(), "429") {
-							s.mu.Lock()
-							s.threadsBackoffUntil = time.Now().Add(45 * time.Second)
-							s.mu.Unlock()
-						}
+						s.recordThreadsError("ListThreads", err)
 						fetchMu.Lock()
 						threadsError = err.Error()
 						fetchMu.Unlock()
 						return
 					}
 					if t != nil {
-						s.mu.Lock()
-						s.cachedThreads = t
-						s.cachedThreadsAt = time.Now()
-						s.threadsBackoffUntil = time.Time{}
-						s.mu.Unlock()
+						s.storeThreads(t)
 						fetchMu.Lock()
 						threads = t
 						fetchMu.Unlock()
@@ -651,7 +703,9 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	s.cachedThreads = nil
 	s.cachedThreadsAt = time.Time{}
 	s.threadsBackoffUntil = time.Time{}
+	s.threadsBackoffStep = 0
 	s.mu.Unlock()
+	removeThreadsCache(s.deps.SettingsDir)
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Leave(r.Context())
 	}
@@ -673,6 +727,7 @@ func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {
 	s.cachedThreads = nil
 	s.cachedThreadsAt = time.Time{}
 	s.threadsBackoffUntil = time.Time{}
+	s.threadsBackoffStep = 0
 	partyID := ""
 	if s.activeParty != nil {
 		partyID = s.activeParty.ID
