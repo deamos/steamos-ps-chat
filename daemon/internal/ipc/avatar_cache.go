@@ -5,42 +5,72 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const avatarCacheFileName = "avatar_cache.json"
+
+type persistedAvatarCache struct {
+	URLs      map[string]string    `json:"urls"`
+	CheckedAt map[string]time.Time `json:"checkedAt,omitempty"`
+}
 
 func avatarCachePath(settingsDir string) string {
 	return filepath.Join(settingsDir, avatarCacheFileName)
 }
 
-func loadAvatarCache(settingsDir string) map[string]string {
-	out := make(map[string]string)
+func loadAvatarCache(settingsDir string) (map[string]string, map[string]time.Time) {
+	urls := make(map[string]string)
+	checked := make(map[string]time.Time)
 	if settingsDir == "" {
-		return out
+		return urls, checked
 	}
 	raw, err := os.ReadFile(avatarCachePath(settingsDir))
 	if err != nil {
-		return out
+		return urls, checked
 	}
-	var parsed map[string]string
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return out
+
+	var wrapped persistedAvatarCache
+	if err := json.Unmarshal(raw, &wrapped); err == nil && wrapped.URLs != nil {
+		for k, v := range wrapped.URLs {
+			k = strings.ToLower(strings.TrimSpace(k))
+			v = strings.TrimSpace(v)
+			if k != "" && v != "" {
+				urls[k] = v
+			}
+		}
+		for k, t := range wrapped.CheckedAt {
+			k = strings.ToLower(strings.TrimSpace(k))
+			if k != "" && !t.IsZero() {
+				checked[k] = t
+			}
+		}
+		return urls, checked
 	}
-	for k, v := range parsed {
+
+	// Backwards-compatible fallback for v0.1.7 flat map[string]string format.
+	var legacy map[string]string
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return urls, checked
+	}
+	for k, v := range legacy {
 		k = strings.ToLower(strings.TrimSpace(k))
 		v = strings.TrimSpace(v)
 		if k != "" && v != "" {
-			out[k] = v
+			urls[k] = v
 		}
 	}
-	return out
+	return urls, checked
 }
 
-func saveAvatarCache(settingsDir string, avatars map[string]string) {
-	if settingsDir == "" || len(avatars) == 0 {
+func saveAvatarCache(settingsDir string, avatars map[string]string, checked map[string]time.Time) {
+	if settingsDir == "" || (len(avatars) == 0 && len(checked) == 0) {
 		return
 	}
-	raw, err := json.Marshal(avatars)
+	raw, err := json.Marshal(persistedAvatarCache{
+		URLs:      avatars,
+		CheckedAt: checked,
+	})
 	if err != nil {
 		return
 	}

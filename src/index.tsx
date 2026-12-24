@@ -58,7 +58,7 @@ const Content: React.FC = () => {
       return;
     }
     if (friend.accountId) {
-      const created = await api.createDm(friend.accountId);
+      const created = await api.createDm(friend.accountId, friend.onlineId);
       if (created?.groupId) {
         setSelectedGroupId(created.groupId);
         setTab("chats");

@@ -229,6 +229,66 @@ func (s *SocialClient) RawRequest(ctx context.Context, method, path, body string
 	return resp.StatusCode, string(raw), nil
 }
 
+// GetAvatarsByAccountIDs batch-fetches avatar URLs for the given PSN account IDs
+// in chunks of 50 via epProfilesBatch, returning lowercase onlineId -> avatarUrl.
+func (s *SocialClient) GetAvatarsByAccountIDs(ctx context.Context, accountIDs []string) (map[string]string, error) {
+	out := make(map[string]string)
+	seen := make(map[string]struct{}, len(accountIDs))
+	ids := make([]string, 0, len(accountIDs))
+	for _, id := range accountIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+
+	for start := 0; start < len(ids); start += 50 {
+		end := start + 50
+		if end > len(ids) {
+			end = len(ids)
+		}
+		joined := strings.Join(ids[start:end], ",")
+		var profResp struct {
+			Profiles []struct {
+				OnlineID string `json:"onlineId"`
+				Avatars  []struct {
+					Size string `json:"size"`
+					URL  string `json:"url"`
+				} `json:"avatars"`
+			} `json:"profiles"`
+		}
+		if _, err := s.authedJSON(ctx, http.MethodGet, epProfilesBatch+"?accountIds="+joined, nil, &profResp); err != nil {
+			return out, err
+		}
+		for _, p := range profResp.Profiles {
+			if p.OnlineID == "" {
+				continue
+			}
+			avatarURL := ""
+			for _, a := range p.Avatars {
+				if a.URL == "" {
+					continue
+				}
+				if a.Size == "m" || avatarURL == "" {
+					avatarURL = a.URL
+				}
+			}
+			if avatarURL != "" {
+				out[strings.ToLower(p.OnlineID)] = avatarURL
+			}
+		}
+	}
+	return out, nil
+}
+
 func (s *SocialClient) ListOnlineFriends(ctx context.Context) ([]Friend, error) {
 	var idResp struct {
 		Friends []string `json:"friends"`
