@@ -19,6 +19,7 @@ export function usePsnStore() {
   const [synced, setSynced] = useState(() => cachedState !== null);
   const syncedRef = useRef(synced);
   syncedRef.current = synced;
+  const inFlightRef = useRef(false);
 
   const updateState = useCallback((updater: AppState | ((prev: AppState) => AppState)) => {
     setState((prev) => {
@@ -29,6 +30,8 @@ export function usePsnStore() {
   }, []);
 
   const refresh = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const next = await api.getState();
       if (next && typeof next.authenticated === "boolean") {
@@ -38,6 +41,7 @@ export function usePsnStore() {
     } catch {
       // Transient IPC errors during daemon startup/update should not force sign-out.
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   }, [updateState]);

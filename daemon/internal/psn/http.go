@@ -108,6 +108,9 @@ func (c *HTTPClient) Do(ctx context.Context, req *http.Request) (*http.Response,
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
 		lastResp = resp
+		if deadline, ok := ctx.Deadline(); ok && time.Now().Add(delay).After(deadline) {
+			return nil, fmt.Errorf("psn http %s %s: status %d (retry after %s)", cloned.Method, cloned.URL.Path, status, delay)
+		}
 		log.Printf("[psn-http] %s %s returned %d; retrying in %s (attempt %d/%d)", cloned.Method, cloned.URL.Path, status, delay, attempt+1, maxRetries)
 
 		if waitErr := sleepContext(ctx, delay); waitErr != nil {
