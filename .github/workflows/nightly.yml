@@ -22,7 +22,7 @@ jobs:
           VERSION="$(node -p "require('./package.json').version")"
           DATE="$(date -u +%Y%m%d)"
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
-          TAG="nightly-${DATE}-${SHORT_SHA}"
+          TAG="v${VERSION}-nightly.${DATE}.${SHORT_SHA}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "date=${DATE}" >> "$GITHUB_OUTPUT"
           echo "sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
@@ -74,7 +74,7 @@ jobs:
           gh release create "$TAG" \
             ps-chat.zip \
             ps-chat.zip.sha256 \
-            --title "PS Chat Nightly (${{ steps.meta.outputs.date }} - ${{ steps.meta.outputs.sha }})" \
+            --title "PS Chat v${{ steps.meta.outputs.version }} Nightly (${{ steps.meta.outputs.date }} - ${{ steps.meta.outputs.sha }})" \
             --generate-notes \
             --target "${{ github.sha }}" \
             --prerelease

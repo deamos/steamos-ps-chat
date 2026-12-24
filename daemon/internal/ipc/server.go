@@ -45,6 +45,7 @@ type AppState struct {
 	PendingInvites        []psn.PartyInvite  `json:"pendingInvites"`
 	Threads               []psn.ChatThread   `json:"threads"`
 	ThreadsError          string             `json:"threadsError,omitempty"`
+	AvatarCache           map[string]string  `json:"avatarCache,omitempty"`
 	Voice                 voice.VoiceState   `json:"voice"`
 }
 
@@ -63,6 +64,8 @@ type Server struct {
 	cachedThreadsAt       time.Time
 	threadsBackoffUntil   time.Time
 	threadsBackoffStep    int
+	avatarCache           map[string]string
+	avatarCheckedAt       map[string]time.Time
 
 	wsMu      sync.Mutex
 	wsClients map[*websocket.Conn]struct{}
@@ -75,6 +78,8 @@ func NewServer(deps Deps) *Server {
 		partySoundsEnabled: true,
 		onlineStatus:       psn.StatusOnline,
 		lastSentByGroup:    make(map[string]time.Time),
+		avatarCache:        make(map[string]string),
+		avatarCheckedAt:    make(map[string]time.Time),
 		wsClients:          make(map[*websocket.Conn]struct{}),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
@@ -93,6 +98,7 @@ func NewServer(deps Deps) *Server {
 				s.threadsBackoffStep = tc.ThreadsBackoffStep
 			}
 		}
+		s.avatarCache, s.avatarCheckedAt = loadAvatarCache(deps.SettingsDir)
 	}
 	if deps.Voice != nil {
 		go s.forwardVoiceEvents()
@@ -130,18 +136,126 @@ func (s *Server) StartEvents(ctx context.Context) {
 	}
 	// Live active-party roster watcher: detects members joining/leaving every 4s.
 	go s.watchActivePartyRoster(ctx)
-	// Incoming chat message watcher: detects new messages every 6s and broadcasts toast events.
+	// Incoming chat message watcher: detects new messages on a rate-limit-friendly interval.
 	go s.watchChatMessages(ctx)
+	// Chat member avatar watcher: backfills missing avatars & refreshes stale (>24h) ones.
+	go s.watchChatAvatars(ctx)
 }
 
 var retryAfterRe = regexp.MustCompile(`retry after ([0-9a-z]+)`)
 
 const (
-	threadsCacheTTL        = 45 * time.Second
+	threadsCacheTTL        = 3 * time.Minute
 	threadsBackoffBase     = 60 * time.Second
 	threadsBackoffMax      = 10 * time.Minute
-	watchChatPollInterval  = 60 * time.Second
+	watchChatPollInterval  = 3 * time.Minute
+	avatarBackfillInterval = 15 * time.Minute
+	avatarRefreshInterval  = 24 * time.Hour
 )
+
+func (s *Server) watchChatAvatars(ctx context.Context) {
+	// Wait briefly after startup so cachedThreads has time to populate first.
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			s.refreshChatAvatars(ctx)
+			timer.Reset(avatarBackfillInterval)
+		}
+	}
+}
+
+func (s *Server) refreshChatAvatars(ctx context.Context) {
+	s.mu.RLock()
+	disc := s.disconnected
+	threads := s.cachedThreads
+	s.mu.RUnlock()
+	if disc || s.deps.Social == nil || s.deps.Auth == nil || !s.deps.Auth.IsAuthenticated() || len(threads) == 0 {
+		return
+	}
+
+	now := time.Now()
+	s.mu.RLock()
+	idsToFetch := make([]string, 0)
+	seen := make(map[string]struct{})
+	for _, t := range threads {
+		limit := len(t.MemberAccountIDs)
+		for i := 0; i < limit; i++ {
+			accID := strings.TrimSpace(t.MemberAccountIDs[i])
+			if accID == "" {
+				continue
+			}
+			onlineKey := ""
+			if i < len(t.Members) {
+				onlineKey = strings.ToLower(strings.TrimSpace(t.Members[i]))
+			}
+			if onlineKey != "" {
+				hasURL := s.avatarCache[onlineKey] != ""
+				checkedAt := s.avatarCheckedAt[onlineKey]
+				if hasURL && !checkedAt.IsZero() && now.Sub(checkedAt) < avatarRefreshInterval {
+					continue
+				}
+			}
+			if _, ok := seen[accID]; ok {
+				continue
+			}
+			seen[accID] = struct{}{}
+			idsToFetch = append(idsToFetch, accID)
+		}
+	}
+	s.mu.RUnlock()
+	if len(idsToFetch) == 0 {
+		return
+	}
+
+	pollCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	fetched, err := s.deps.Social.GetAvatarsByAccountIDs(pollCtx, idsToFetch)
+	if err != nil {
+		log.Printf("[ipc] refreshChatAvatars failed: %v", err)
+		return
+	}
+
+	checkedNow := time.Now()
+	s.mu.Lock()
+	if s.avatarCache == nil {
+		s.avatarCache = make(map[string]string)
+	}
+	if s.avatarCheckedAt == nil {
+		s.avatarCheckedAt = make(map[string]time.Time)
+	}
+	changed := false
+	for k, v := range fetched {
+		if k == "" || v == "" {
+			continue
+		}
+		if s.avatarCache[k] != v {
+			s.avatarCache[k] = v
+			changed = true
+		}
+		s.avatarCheckedAt[k] = checkedNow
+		changed = true
+	}
+	var urlsSnap map[string]string
+	var checkedSnap map[string]time.Time
+	if changed {
+		urlsSnap = make(map[string]string, len(s.avatarCache))
+		for k, v := range s.avatarCache {
+			urlsSnap[k] = v
+		}
+		checkedSnap = make(map[string]time.Time, len(s.avatarCheckedAt))
+		for k, t := range s.avatarCheckedAt {
+			checkedSnap[k] = t
+		}
+	}
+	s.mu.Unlock()
+	if changed {
+		saveAvatarCache(s.deps.SettingsDir, urlsSnap, checkedSnap)
+	}
+}
 
 func (s *Server) recordThreadsError(source string, err error) {
 	if err == nil {
@@ -599,6 +713,52 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		if friends != nil {
 			st.Friends = friends
 		}
+		// Persist newly seen avatar URLs so offline friends & chat members retain avatars across restarts.
+		now := time.Now()
+		s.mu.Lock()
+		if s.avatarCache == nil {
+			s.avatarCache = make(map[string]string)
+		}
+		if s.avatarCheckedAt == nil {
+			s.avatarCheckedAt = make(map[string]time.Time)
+		}
+		avatarChanged := false
+		if myProfile != nil && myProfile.OnlineID != "" && myProfile.AvatarURL != "" {
+			k := strings.ToLower(myProfile.OnlineID)
+			if s.avatarCache[k] != myProfile.AvatarURL {
+				s.avatarCache[k] = myProfile.AvatarURL
+				avatarChanged = true
+			}
+			s.avatarCheckedAt[k] = now
+		}
+		for _, f := range friends {
+			if f.OnlineID != "" && f.AvatarURL != "" {
+				k := strings.ToLower(f.OnlineID)
+				if s.avatarCache[k] != f.AvatarURL {
+					s.avatarCache[k] = f.AvatarURL
+					avatarChanged = true
+				}
+				s.avatarCheckedAt[k] = now
+			}
+		}
+		var checkedSnap map[string]time.Time
+		if len(s.avatarCache) > 0 {
+			snap := make(map[string]string, len(s.avatarCache))
+			for k, v := range s.avatarCache {
+				snap[k] = v
+			}
+			st.AvatarCache = snap
+		}
+		if avatarChanged {
+			checkedSnap = make(map[string]time.Time, len(s.avatarCheckedAt))
+			for k, t := range s.avatarCheckedAt {
+				checkedSnap[k] = t
+			}
+		}
+		s.mu.Unlock()
+		if avatarChanged {
+			saveAvatarCache(s.deps.SettingsDir, st.AvatarCache, checkedSnap)
+		}
 		if parties != nil {
 			filtered := make([]psn.PartySummary, 0, len(parties))
 			for _, p := range parties {
@@ -704,8 +864,11 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	s.cachedThreadsAt = time.Time{}
 	s.threadsBackoffUntil = time.Time{}
 	s.threadsBackoffStep = 0
+	s.avatarCache = make(map[string]string)
+	s.avatarCheckedAt = make(map[string]time.Time)
 	s.mu.Unlock()
 	removeThreadsCache(s.deps.SettingsDir)
+	removeAvatarCache(s.deps.SettingsDir)
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Leave(r.Context())
 	}
@@ -914,6 +1077,7 @@ func (s *Server) handleRespondInvite(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateDM(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		AccountID string `json:"accountId"`
+		OnlineID  string `json:"onlineId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.AccountID) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing accountId"})
@@ -923,6 +1087,41 @@ func (s *Server) handleCreateDM(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
+	}
+	// Optimistically insert the new DM into cachedThreads so it appears immediately
+	// between 3m API refreshes without resetting cachedThreadsAt or 429 backoff.
+	onlineID := strings.TrimSpace(body.OnlineID)
+	s.mu.Lock()
+	exists := false
+	for _, t := range s.cachedThreads {
+		if t.GroupID == groupID {
+			exists = true
+			break
+		}
+	}
+	var snap *persistedThreadsCache
+	if !exists {
+		members := []string{}
+		if onlineID != "" {
+			members = append(members, onlineID)
+		}
+		thread := psn.ChatThread{
+			GroupID:          groupID,
+			Members:          members,
+			MemberAccountIDs: []string{strings.TrimSpace(body.AccountID)},
+			LastModified:     time.Now().UTC().Format(time.RFC3339),
+		}
+		s.cachedThreads = append([]psn.ChatThread{thread}, s.cachedThreads...)
+		snap = &persistedThreadsCache{
+			Threads:             s.cachedThreads,
+			CachedAt:            s.cachedThreadsAt,
+			ThreadsBackoffUntil: s.threadsBackoffUntil,
+			ThreadsBackoffStep:  s.threadsBackoffStep,
+		}
+	}
+	s.mu.Unlock()
+	if snap != nil {
+		saveThreadsCache(s.deps.SettingsDir, *snap)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"groupId": groupID})
 }
@@ -951,9 +1150,27 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
+	now := time.Now()
 	s.mu.Lock()
-	s.lastSentByGroup[id] = time.Now()
+	s.lastSentByGroup[id] = now
+	var snap *persistedThreadsCache
+	for i := range s.cachedThreads {
+		if s.cachedThreads[i].GroupID == id {
+			s.cachedThreads[i].LastMessage = strings.TrimSpace(body.Body)
+			s.cachedThreads[i].LastModified = now.UTC().Format(time.RFC3339)
+			snap = &persistedThreadsCache{
+				Threads:             s.cachedThreads,
+				CachedAt:            s.cachedThreadsAt,
+				ThreadsBackoffUntil: s.threadsBackoffUntil,
+				ThreadsBackoffStep:  s.threadsBackoffStep,
+			}
+			break
+		}
+	}
 	s.mu.Unlock()
+	if snap != nil {
+		saveThreadsCache(s.deps.SettingsDir, *snap)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

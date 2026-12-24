@@ -40,7 +40,10 @@ export const api = {
     { messages: ChatMessage[]; nextCursor?: string }
   >("get_messages"),
   sendMessage: callable<[groupId: string, body: string], { ok: boolean }>("send_message"),
-  createDm: callable<[accountId: string], { groupId?: string; error?: string }>("create_dm"),
+  createDm: callable<
+    [accountId: string, onlineId?: string],
+    { groupId?: string; error?: string }
+  >("create_dm"),
   startGroupVoice: callable<[groupId: string], PartySummary>("start_group_voice"),
   setVoiceControls: callable<[controls: Record<string, unknown>], VoiceState>("set_voice_controls"),
   setAudioMix: callable<[balance: number], VoiceState>("set_audio_mix"),

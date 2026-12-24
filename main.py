@@ -272,8 +272,11 @@ class Plugin:
             "POST", f"/chats/{urllib.parse.quote(group_id, safe='')}/messages", {"body": body}
         )
 
-    async def create_dm(self, account_id: str) -> Dict[str, Any]:
-        return await self._call("POST", "/chats/dm", {"accountId": account_id})
+    async def create_dm(self, account_id: str, online_id: str = "") -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"accountId": account_id}
+        if online_id:
+            payload["onlineId"] = online_id
+        return await self._call("POST", "/chats/dm", payload)
 
     async def start_group_voice(self, group_id: str) -> Dict[str, Any]:
         return await self._call("POST", f"/chats/{urllib.parse.quote(group_id, safe='')}/voice", {})

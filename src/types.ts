@@ -114,6 +114,7 @@ export interface AppState {
   pendingInvites: PartyInvite[];
   threads: ChatThread[];
   threadsError?: string;
+  avatarCache?: Record<string, string>;
   voice: VoiceState;
 }
 
