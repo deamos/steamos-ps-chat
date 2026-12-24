@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -47,9 +48,13 @@ class Plugin:
                             pass
             except OSError:
                 pass
-            runtime_bin = os.path.join(runtime_dir, f"ps-chat-daemon-{os.getpid()}")
-            shutil.copy2(src_binary, runtime_bin)
-            os.chmod(runtime_bin, 0o755)
+            runtime_bin = os.path.join(
+                runtime_dir, f"ps-chat-daemon-{os.getpid()}-{secrets.token_hex(4)}"
+            )
+            tmp_bin = f"{runtime_bin}.tmp"
+            shutil.copy2(src_binary, tmp_bin)
+            os.chmod(tmp_bin, 0o755)
+            os.replace(tmp_bin, runtime_bin)
             binary = runtime_bin
             self._runtime_bin = runtime_bin
 
@@ -57,24 +62,70 @@ class Plugin:
         env["PS_CHAT_IPC_SECRET"] = self._secret
 
         decky.logger.info("Starting ps-chat-daemon sidecar")
-        self._proc = await asyncio.create_subprocess_exec(
-            binary,
-            "--settings-dir",
-            settings_dir,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-        )
-        assert self._proc.stdout is not None
-        line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=10.0)
-        banner = json.loads(line.decode("utf-8").strip())
-        self._port = int(banner["port"])
+        try:
+            self._proc = await asyncio.create_subprocess_exec(
+                binary,
+                "--settings-dir",
+                settings_dir,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+                start_new_session=True,
+            )
+            assert self._proc.stdout is not None
+            line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=10.0)
+            banner = json.loads(line.decode("utf-8").strip())
+            self._port = int(banner["port"])
+        except Exception:
+            await self._terminate_proc()
+            self._cleanup_runtime_bin()
+            raise
         decky.logger.info(f"ps-chat-daemon listening on 127.0.0.1:{self._port}")
         if getattr(self._proc, "stdout", None) is not None and hasattr(self._proc.stdout, "read"):
             self._drain_tasks.append(asyncio.create_task(self._drain_stream(self._proc.stdout, False)))
         if getattr(self._proc, "stderr", None) is not None and hasattr(self._proc.stderr, "read"):
             self._drain_tasks.append(asyncio.create_task(self._drain_stream(self._proc.stderr, True)))
         self._ws_task = asyncio.create_task(self._start_ws_listener())
+
+    def _signal_proc(self, proc: Any, sig: int) -> None:
+        pid = getattr(proc, "pid", None)
+        if pid and hasattr(os, "killpg"):
+            try:
+                os.killpg(pid, sig)
+                return
+            except OSError:
+                pass
+        try:
+            if sig == signal.SIGKILL:
+                proc.kill()
+            else:
+                proc.terminate()
+        except Exception:
+            pass
+
+    async def _terminate_proc(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        if getattr(proc, "returncode", None) is None:
+            try:
+                self._signal_proc(proc, signal.SIGTERM)
+                await asyncio.wait_for(proc.wait(), timeout=1.0)
+            except Exception:
+                try:
+                    self._signal_proc(proc, signal.SIGKILL)
+                    await asyncio.wait_for(proc.wait(), timeout=1.0)
+                except Exception:
+                    pass
+
+    def _cleanup_runtime_bin(self) -> None:
+        if self._runtime_bin:
+            try:
+                os.remove(self._runtime_bin)
+            except OSError:
+                pass
+            self._runtime_bin = None
 
     async def _drain_stream(self, stream: Any, log_lines: bool = False) -> None:
         try:
@@ -92,32 +143,22 @@ class Plugin:
             return
 
     async def _unload(self) -> None:
-        for task in [*self._drain_tasks, *([self._ws_task] if self._ws_task else [])]:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        tasks = [*self._drain_tasks, *([self._ws_task] if self._ws_task else [])]
         self._drain_tasks = []
         self._ws_task = None
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=1.5,
+                )
+            except asyncio.TimeoutError:
+                decky.logger.warning("Timed out waiting for background tasks to cancel during unload")
 
-        if self._proc is not None:
-            try:
-                self._proc.terminate()
-                await asyncio.wait_for(self._proc.wait(), timeout=1.0)
-            except Exception:
-                try:
-                    self._proc.kill()
-                    await asyncio.wait_for(self._proc.wait(), timeout=1.0)
-                except Exception:
-                    pass
-            self._proc = None
-        if self._runtime_bin:
-            try:
-                os.remove(self._runtime_bin)
-            except OSError:
-                pass
-            self._runtime_bin = None
+        await self._terminate_proc()
+        self._cleanup_runtime_bin()
         self._port = None
 
     async def _forward_event(self, payload: Dict[str, Any]) -> None:

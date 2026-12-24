@@ -40,14 +40,6 @@ func main() {
 
 	httpClient := psn.NewHTTPClient(nil)
 	am := psn.NewAuthManager(v, httpClient, psn.DefaultAuthBaseURL)
-	if !am.IsAuthenticated() {
-		cfg, _ := psn.ReadSettingsFile(*settingsDir)
-		if !cfg.Disconnected && !cfg.LoggedOut {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			_, _ = am.TryAuthFromSettingsFile(ctx, *settingsDir)
-			cancel()
-		}
-	}
 	sc := psn.NewSocialClient(am, httpClient, psn.DefaultAPIBaseURL)
 	cc := psn.NewChatClient(am, httpClient, psn.DefaultAPIBaseURL)
 	var srv *ipc.Server
@@ -104,6 +96,18 @@ func main() {
 	banner, _ := json.Marshal(map[string]int{"port": tcpAddr.Port})
 	fmt.Println(string(banner))
 
+	// Run optional settings.json auto-auth asynchronously so the IPC banner is emitted immediately.
+	if !am.IsAuthenticated() {
+		cfg, _ := psn.ReadSettingsFile(*settingsDir)
+		if !cfg.Disconnected && !cfg.LoggedOut {
+			go func() {
+				ctx, cancel := context.WithTimeout(eventsCtx, 10*time.Second)
+				defer cancel()
+				_, _ = am.TryAuthFromSettingsFile(ctx, *settingsDir)
+			}()
+		}
+	}
+
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -115,9 +119,9 @@ func main() {
 		<-sigCh
 		stopEvents()
 		srv.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = ve.Leave(ctx)
+		go func() { _ = ve.Leave(ctx) }()
 		_ = httpSrv.Shutdown(ctx)
 	}()
 

@@ -1,0 +1,80 @@
+name: Build & Publish Nightly Pre-Release
+
+on:
+  push:
+    branches: ["nightly"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute nightly release metadata
+        id: meta
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          DATE="$(date -u +%Y%m%d)"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          TAG="nightly-${DATE}-${SHORT_SHA}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "date=${DATE}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Preparing nightly pre-release ${TAG} (base version ${VERSION})."
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: daemon/go.sum
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+
+      - name: Run Go tests
+        run: make test-go
+
+      - name: Run Python tests
+        run: make test-py
+
+      - name: Install frontend dependencies & test
+        run: pnpm install --frozen-lockfile && pnpm run typecheck && pnpm test
+
+      - name: Package release ZIP
+        run: bash scripts/package-release.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps-chat-${{ steps.meta.outputs.tag }}
+          path: |
+            ps-chat.zip
+            ps-chat.zip.sha256
+
+      - name: Publish Nightly Pre-Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; skipping creation."
+            exit 0
+          fi
+          gh release create "$TAG" \
+            ps-chat.zip \
+            ps-chat.zip.sha256 \
+            --title "PS Chat Nightly (${{ steps.meta.outputs.date }} - ${{ steps.meta.outputs.sha }})" \
+            --generate-notes \
+            --target "${{ github.sha }}" \
+            --prerelease
