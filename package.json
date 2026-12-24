@@ -8,6 +8,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
+    "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deamos/steamos-ps-chat.git"
+  },
   "dependencies": {
     "@decky/api": "^1.0.0",
     "@decky/ui": "^4.0.0",
@@ -15,6 +19,16 @@
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
   },
+    "keywords": [
+    "decky",
+    "plugin",
+    "steamos",
+    "steam-deck",
+    "playstation",
+    "communication",
+    "social"
+  ],
+  "author": "David Lockwood",
   "devDependencies": {
     "@decky/rollup": "^1.0.2",
     "@rollup/plugin-commonjs": "^26.0.0",
