@@ -63,7 +63,38 @@ func UpdateSettingsFile(dir string, mutate func(*SettingsFile)) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	return os.WriteFile(SettingsFilePath(dir), raw, 0o600)
+	path := SettingsFilePath(dir)
+	tmp, err := os.CreateTemp(dir, ".settings-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func WriteSettingsTemplate(dir, npsso string) error {
