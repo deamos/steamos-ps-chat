@@ -3,6 +3,7 @@ import React, { useState } from "react";
 
 interface FocusItemProps {
   onActivate?: () => void;
+  onFocus?: (e: React.FocusEvent<HTMLDivElement>) => void;
   style?: React.CSSProperties;
   focusedStyle?: React.CSSProperties;
   scrollIntoViewOnFocus?: boolean;
@@ -11,6 +12,7 @@ interface FocusItemProps {
 
 export const FocusItem: React.FC<FocusItemProps> = ({
   onActivate,
+  onFocus,
   style,
   focusedStyle,
   scrollIntoViewOnFocus,
@@ -24,6 +26,7 @@ export const FocusItem: React.FC<FocusItemProps> = ({
       onClick={onActivate}
       onFocus={(e: React.FocusEvent<HTMLDivElement>) => {
         setFocused(true);
+        onFocus?.(e);
         if (scrollIntoViewOnFocus) {
           e.currentTarget.scrollIntoView({ block: "nearest" });
         }

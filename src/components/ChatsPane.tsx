@@ -76,6 +76,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [viewingHistory, setViewingHistory] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [startingVoice, setStartingVoice] = useState(false);
@@ -83,6 +84,32 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const lastThreadMarkerRef = useRef<string>("");
+
+  const scrollToLatest = (smooth = false) => {
+    setViewingHistory(false);
+    setTimeout(() => {
+      const el = listRef.current;
+      if (!el) return;
+      if (smooth && typeof el.scrollTo === "function") {
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+    }, 30);
+  };
+
+  const scrollMessageIntoList = (node: HTMLDivElement) => {
+    const container = listRef.current;
+    if (!container) return;
+    const cRect = container.getBoundingClientRect();
+    const nRect = node.getBoundingClientRect();
+    if (nRect.top < cRect.top) {
+      container.scrollTop -= cRect.top - nRect.top + 6;
+    } else if (nRect.bottom > cRect.bottom) {
+      container.scrollTop += nRect.bottom - cRect.bottom + 6;
+    }
+  };
 
   const avatarByOnlineId = useMemo(() => {
     const map = new Map<string, string>();
@@ -103,20 +130,17 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   }, [avatarCache, me, friends]);
 
   const activeThread = threads.find((t) => t.groupId === selectedGroupId);
+  const activeThreadMarker = activeThread
+    ? `${activeThread.lastModified ?? ""}|${activeThread.lastMessage ?? ""}`
+    : "";
 
-  useEffect(() => {
-    if (!selectedGroupId) return;
-    let active = true;
-    setMessages([]);
-    setNextCursor("");
+  const loadLatestMessages = (groupId: string, isCurrent: () => boolean, showSpinner: boolean) => {
+    if (showSpinner) setLoadingMessages(true);
     setLoadError("");
-    setSendError("");
-    setVoiceError("");
-    setLoadingMessages(true);
     void api
-      .getMessages(selectedGroupId, "")
+      .getMessages(groupId, "")
       .then((page) => {
-        if (!active) return;
+        if (!isCurrent()) return;
         const maybeErr = (page as { error?: string } | undefined)?.error;
         if (maybeErr) {
           setLoadError(maybeErr);
@@ -125,32 +149,64 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
         if (Array.isArray(page?.messages)) {
           setMessages([...page.messages].reverse());
           setNextCursor(page.nextCursor ?? "");
-          setTimeout(() => {
-            if (listRef.current) {
-              listRef.current.scrollTop = listRef.current.scrollHeight;
-            }
-          }, 30);
+          scrollToLatest(false);
         }
       })
       .catch((err) => {
-        if (active) setLoadError(String(err));
+        if (isCurrent()) setLoadError(String(err));
       })
       .finally(() => {
-        if (active) setLoadingMessages(false);
+        if (isCurrent() && showSpinner) setLoadingMessages(false);
       });
+  };
+
+  useEffect(() => {
+    if (!selectedGroupId) return;
+    let active = true;
+    setMessages([]);
+    setNextCursor("");
+    setViewingHistory(false);
+    setLoadError("");
+    setSendError("");
+    setVoiceError("");
+    lastThreadMarkerRef.current = activeThreadMarker;
+    loadLatestMessages(selectedGroupId, () => active, true);
     return () => {
       active = false;
     };
   }, [selectedGroupId]);
 
+  // Reset back to the most recent messages if a new message arrives for the open thread.
   useEffect(() => {
-    if (jumpLatestSignal > 0) {
-      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (!selectedGroupId || !activeThreadMarker) return;
+    if (lastThreadMarkerRef.current === activeThreadMarker) return;
+    lastThreadMarkerRef.current = activeThreadMarker;
+    let active = true;
+    loadLatestMessages(selectedGroupId, () => active, false);
+    return () => {
+      active = false;
+    };
+  }, [selectedGroupId, activeThreadMarker]);
+
+  useEffect(() => {
+    if (jumpLatestSignal > 0 && selectedGroupId) {
+      let active = true;
+      if (viewingHistory) {
+        loadLatestMessages(selectedGroupId, () => active, false);
+      } else {
+        scrollToLatest(true);
+      }
+      return () => {
+        active = false;
+      };
     }
   }, [jumpLatestSignal]);
 
   const handleLoadOlder = async () => {
     if (!selectedGroupId || !nextCursor || loadingOlder) return;
+    const el = listRef.current;
+    const prevScrollHeight = el?.scrollHeight ?? 0;
+    const prevScrollTop = el?.scrollTop ?? 0;
     setLoadingOlder(true);
     try {
       const page = await api.getMessages(selectedGroupId, nextCursor);
@@ -163,6 +219,15 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
           return [...older, ...prev];
         });
         setNextCursor(addedCount > 0 && page.nextCursor !== nextCursor ? (page.nextCursor ?? "") : "");
+        if (addedCount > 0) {
+          setViewingHistory(true);
+          requestAnimationFrame(() => {
+            if (listRef.current) {
+              listRef.current.scrollTop =
+                prevScrollTop + (listRef.current.scrollHeight - prevScrollHeight);
+            }
+          });
+        }
       } else {
         setNextCursor("");
       }
@@ -186,11 +251,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
         if (Array.isArray(page?.messages)) {
           setMessages([...page.messages].reverse());
           setNextCursor(page.nextCursor ?? "");
-          setTimeout(() => {
-            if (listRef.current) {
-              listRef.current.scrollTop = listRef.current.scrollHeight;
-            }
-          }, 30);
+          scrollToLatest(false);
         }
       }
     } catch (e) {
@@ -407,6 +468,16 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
       <PanelSectionRow>
         <div
           ref={listRef}
+          onScroll={() => {
+            const el = listRef.current;
+            if (!el) return;
+            const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+            if (distFromBottom > 48) {
+              setViewingHistory(true);
+            } else if (distFromBottom <= 8) {
+              setViewingHistory(false);
+            }
+          }}
           style={{
             maxHeight: "260px",
             overflowY: "auto",
@@ -445,7 +516,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
                 return (
                   <FocusItem
                     key={m.messageUid}
-                    scrollIntoViewOnFocus
+                    onFocus={(e) => scrollMessageIntoList(e.currentTarget)}
                     style={{
                       display: "flex",
                       alignItems: "flex-start",
@@ -473,8 +544,43 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
         </div>
       </PanelSectionRow>
 
+      {viewingHistory && (
+        <PanelSectionRow>
+          <Focusable
+            flow-children="horizontal"
+            style={{ display: "flex", justifyContent: "center", width: "100%", padding: "2px 0" }}
+          >
+            <FocusItem
+              onActivate={() => scrollToLatest(true)}
+              style={{
+                background: "rgba(0,112,209,0.4)",
+                color: "#fff",
+                borderRadius: "10px",
+                padding: "3px 12px",
+                fontSize: "10px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+              focusedStyle={{ background: "#0070d1" }}
+            >
+              ↓ Jump to Latest
+            </FocusItem>
+          </Focusable>
+        </PanelSectionRow>
+      )}
+
       <PanelSectionRow>
-        <TextField label="Message" value={draft} onChange={(e) => setDraft(e.target.value)} />
+        <TextField
+          label="Message"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+        />
       </PanelSectionRow>
 
       {sendError && (
