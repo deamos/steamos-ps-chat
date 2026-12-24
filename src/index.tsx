@@ -218,6 +218,7 @@ const Content: React.FC = () => {
         <ChatsPane
           me={state.me}
           friends={state.friends}
+          avatarCache={state.avatarCache}
           threads={state.threads}
           threadsError={state.threadsError}
           selectedGroupId={selectedGroupId}

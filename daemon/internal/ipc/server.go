@@ -45,6 +45,7 @@ type AppState struct {
 	PendingInvites        []psn.PartyInvite  `json:"pendingInvites"`
 	Threads               []psn.ChatThread   `json:"threads"`
 	ThreadsError          string             `json:"threadsError,omitempty"`
+	AvatarCache           map[string]string  `json:"avatarCache,omitempty"`
 	Voice                 voice.VoiceState   `json:"voice"`
 }
 
@@ -63,6 +64,7 @@ type Server struct {
 	cachedThreadsAt       time.Time
 	threadsBackoffUntil   time.Time
 	threadsBackoffStep    int
+	avatarCache           map[string]string
 
 	wsMu      sync.Mutex
 	wsClients map[*websocket.Conn]struct{}
@@ -75,6 +77,7 @@ func NewServer(deps Deps) *Server {
 		partySoundsEnabled: true,
 		onlineStatus:       psn.StatusOnline,
 		lastSentByGroup:    make(map[string]time.Time),
+		avatarCache:        make(map[string]string),
 		wsClients:          make(map[*websocket.Conn]struct{}),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
@@ -93,6 +96,7 @@ func NewServer(deps Deps) *Server {
 				s.threadsBackoffStep = tc.ThreadsBackoffStep
 			}
 		}
+		s.avatarCache = loadAvatarCache(deps.SettingsDir)
 	}
 	if deps.Voice != nil {
 		go s.forwardVoiceEvents()
@@ -137,10 +141,10 @@ func (s *Server) StartEvents(ctx context.Context) {
 var retryAfterRe = regexp.MustCompile(`retry after ([0-9a-z]+)`)
 
 const (
-	threadsCacheTTL        = 45 * time.Second
+	threadsCacheTTL        = 3 * time.Minute
 	threadsBackoffBase     = 60 * time.Second
 	threadsBackoffMax      = 10 * time.Minute
-	watchChatPollInterval  = 60 * time.Second
+	watchChatPollInterval  = 3 * time.Minute
 )
 
 func (s *Server) recordThreadsError(source string, err error) {
@@ -599,6 +603,39 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		if friends != nil {
 			st.Friends = friends
 		}
+		// Persist newly seen avatar URLs so offline friends & chat members retain avatars across restarts.
+		s.mu.Lock()
+		if s.avatarCache == nil {
+			s.avatarCache = make(map[string]string)
+		}
+		avatarChanged := false
+		if myProfile != nil && myProfile.OnlineID != "" && myProfile.AvatarURL != "" {
+			k := strings.ToLower(myProfile.OnlineID)
+			if s.avatarCache[k] != myProfile.AvatarURL {
+				s.avatarCache[k] = myProfile.AvatarURL
+				avatarChanged = true
+			}
+		}
+		for _, f := range friends {
+			if f.OnlineID != "" && f.AvatarURL != "" {
+				k := strings.ToLower(f.OnlineID)
+				if s.avatarCache[k] != f.AvatarURL {
+					s.avatarCache[k] = f.AvatarURL
+					avatarChanged = true
+				}
+			}
+		}
+		if len(s.avatarCache) > 0 {
+			snap := make(map[string]string, len(s.avatarCache))
+			for k, v := range s.avatarCache {
+				snap[k] = v
+			}
+			st.AvatarCache = snap
+		}
+		s.mu.Unlock()
+		if avatarChanged {
+			saveAvatarCache(s.deps.SettingsDir, st.AvatarCache)
+		}
 		if parties != nil {
 			filtered := make([]psn.PartySummary, 0, len(parties))
 			for _, p := range parties {
@@ -704,8 +741,10 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	s.cachedThreadsAt = time.Time{}
 	s.threadsBackoffUntil = time.Time{}
 	s.threadsBackoffStep = 0
+	s.avatarCache = make(map[string]string)
 	s.mu.Unlock()
 	removeThreadsCache(s.deps.SettingsDir)
+	removeAvatarCache(s.deps.SettingsDir)
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Leave(r.Context())
 	}

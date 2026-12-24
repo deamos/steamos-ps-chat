@@ -55,6 +55,8 @@ export function normalizeAppState(raw: Partial<AppState> | null | undefined): Ap
         }))
       : [],
     threadsError: typeof raw.threadsError === "string" && raw.threadsError ? raw.threadsError : undefined,
+    avatarCache:
+      raw.avatarCache && typeof raw.avatarCache === "object" ? raw.avatarCache : undefined,
     voice: {
       ...base.voice,
       ...rawVoice,

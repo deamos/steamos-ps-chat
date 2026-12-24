@@ -7,6 +7,7 @@ import { FocusItem } from "./FocusItem";
 interface ChatsPaneProps {
   me?: SelfProfile;
   friends: Friend[];
+  avatarCache?: Record<string, string>;
   threads: ChatThread[];
   threadsError?: string;
   selectedGroupId: string;
@@ -61,6 +62,7 @@ const AvatarBadge: React.FC<{ name: string; url?: string; size?: number }> = ({
 export const ChatsPane: React.FC<ChatsPaneProps> = ({
   me,
   friends,
+  avatarCache,
   threads,
   threadsError,
   selectedGroupId,
@@ -95,6 +97,11 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
 
   const avatarByOnlineId = useMemo(() => {
     const map = new Map<string, string>();
+    if (avatarCache) {
+      for (const [k, v] of Object.entries(avatarCache)) {
+        if (k && v) map.set(k.toLowerCase(), v);
+      }
+    }
     if (me?.onlineId && me.avatarUrl) {
       map.set(me.onlineId.toLowerCase(), me.avatarUrl);
     }
@@ -104,7 +111,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
       }
     }
     return map;
-  }, [me, friends]);
+  }, [avatarCache, me, friends]);
 
   const activeThread = threads.find((t) => t.groupId === selectedGroupId);
 
