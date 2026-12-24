@@ -1,6 +1,6 @@
 {
   "name": "ps-chat",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "SteamOS Decky Loader plugin for PlayStation Text & Party Voice Chat",
   "type": "module",
   "scripts": {
@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
-    "repository": {
+  "repository": {
     "type": "git",
     "url": "git+https://github.com/deamos/steamos-ps-chat.git"
   },
