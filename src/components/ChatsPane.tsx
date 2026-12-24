@@ -59,6 +59,8 @@ const AvatarBadge: React.FC<{ name: string; url?: string; size?: number }> = ({
   );
 };
 
+const MESSAGES_PER_PAGE = 10;
+
 export const ChatsPane: React.FC<ChatsPaneProps> = ({
   me,
   friends,
@@ -76,40 +78,21 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [viewingHistory, setViewingHistory] = useState(false);
+  const [pageIndex, setPageIndex] = useState(0); // 0 = most recent messages, 1+ = older pages
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [startingVoice, setStartingVoice] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const [draft, setDraft] = useState("");
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
   const lastThreadMarkerRef = useRef<string>("");
 
-  const scrollToLatest = (smooth = false) => {
-    setViewingHistory(false);
-    setTimeout(() => {
-      const el = listRef.current;
-      if (!el) return;
-      if (smooth && typeof el.scrollTo === "function") {
-        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-      } else {
-        el.scrollTop = el.scrollHeight;
-      }
-    }, 30);
-  };
-
-  const scrollMessageIntoList = (node: HTMLDivElement) => {
-    const container = listRef.current;
-    if (!container) return;
-    const cRect = container.getBoundingClientRect();
-    const nRect = node.getBoundingClientRect();
-    if (nRect.top < cRect.top) {
-      container.scrollTop -= cRect.top - nRect.top + 6;
-    } else if (nRect.bottom > cRect.bottom) {
-      container.scrollTop += nRect.bottom - cRect.bottom + 6;
-    }
-  };
+  const totalPages = Math.max(1, Math.ceil(messages.length / MESSAGES_PER_PAGE));
+  const clampedPage = Math.min(pageIndex, totalPages - 1);
+  const sliceEnd = Math.max(0, messages.length - clampedPage * MESSAGES_PER_PAGE);
+  const sliceStart = Math.max(0, sliceEnd - MESSAGES_PER_PAGE);
+  const visibleMessages = messages.slice(sliceStart, sliceEnd);
+  const viewingHistory = clampedPage > 0;
+  const canGoOlder = clampedPage < totalPages - 1 || Boolean(nextCursor);
 
   const avatarByOnlineId = useMemo(() => {
     const map = new Map<string, string>();
@@ -149,7 +132,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
         if (Array.isArray(page?.messages)) {
           setMessages([...page.messages].reverse());
           setNextCursor(page.nextCursor ?? "");
-          scrollToLatest(false);
+          setPageIndex(0);
         }
       })
       .catch((err) => {
@@ -165,7 +148,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
     let active = true;
     setMessages([]);
     setNextCursor("");
-    setViewingHistory(false);
+    setPageIndex(0);
     setLoadError("");
     setSendError("");
     setVoiceError("");
@@ -192,9 +175,10 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
     if (jumpLatestSignal > 0 && selectedGroupId) {
       let active = true;
       if (viewingHistory) {
+        setPageIndex(0);
         loadLatestMessages(selectedGroupId, () => active, false);
       } else {
-        scrollToLatest(true);
+        setPageIndex(0);
       }
       return () => {
         active = false;
@@ -202,11 +186,14 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
     }
   }, [jumpLatestSignal]);
 
-  const handleLoadOlder = async () => {
-    if (!selectedGroupId || !nextCursor || loadingOlder) return;
-    const el = listRef.current;
-    const prevScrollHeight = el?.scrollHeight ?? 0;
-    const prevScrollTop = el?.scrollTop ?? 0;
+  const handleGoOlder = async () => {
+    if (!selectedGroupId || loadingOlder) return;
+    // If we already have another cached page loaded locally, step straight into it.
+    if (clampedPage + 1 < totalPages) {
+      setPageIndex(clampedPage + 1);
+      return;
+    }
+    if (!nextCursor) return;
     setLoadingOlder(true);
     try {
       const page = await api.getMessages(selectedGroupId, nextCursor);
@@ -220,13 +207,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
         });
         setNextCursor(addedCount > 0 && page.nextCursor !== nextCursor ? (page.nextCursor ?? "") : "");
         if (addedCount > 0) {
-          setViewingHistory(true);
-          requestAnimationFrame(() => {
-            if (listRef.current) {
-              listRef.current.scrollTop =
-                prevScrollTop + (listRef.current.scrollHeight - prevScrollHeight);
-            }
-          });
+          setPageIndex(clampedPage + 1);
         }
       } else {
         setNextCursor("");
@@ -234,6 +215,10 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
     } finally {
       setLoadingOlder(false);
     }
+  };
+
+  const handleGoNewer = () => {
+    setPageIndex((p) => Math.max(0, p - 1));
   };
 
   const handleSend = async () => {
@@ -251,7 +236,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
         if (Array.isArray(page?.messages)) {
           setMessages([...page.messages].reverse());
           setNextCursor(page.nextCursor ?? "");
-          scrollToLatest(false);
+          setPageIndex(0);
         }
       }
     } catch (e) {
@@ -440,14 +425,21 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
         </PanelSectionRow>
       )}
 
-      {nextCursor && (
+      {canGoOlder && (
         <PanelSectionRow>
           <Focusable
             flow-children="horizontal"
-            style={{ display: "flex", justifyContent: "center", width: "100%", padding: "2px 0" }}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "6px",
+              width: "100%",
+              padding: "2px 0",
+            }}
           >
             <FocusItem
-              onActivate={() => void handleLoadOlder()}
+              onActivate={() => void handleGoOlder()}
               style={{
                 background: loadingOlder ? "rgba(0,112,209,0.45)" : "rgba(255,255,255,0.1)",
                 color: "#fff",
@@ -459,88 +451,70 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
               }}
               focusedStyle={{ background: "#0070d1" }}
             >
-              {loadingOlder ? "Loading..." : "↑ Load Older"}
+              {loadingOlder ? "Loading..." : "↑ Older"}
             </FocusItem>
+            {viewingHistory && (
+              <span style={{ fontSize: "10px", opacity: 0.65 }}>
+                Page {clampedPage + 1}/{totalPages}
+              </span>
+            )}
           </Focusable>
         </PanelSectionRow>
       )}
 
       <PanelSectionRow>
         <div
-          ref={listRef}
-          onScroll={() => {
-            const el = listRef.current;
-            if (!el) return;
-            const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-            if (distFromBottom > 48) {
-              setViewingHistory(true);
-            } else if (distFromBottom <= 8) {
-              setViewingHistory(false);
-            }
-          }}
           style={{
-            maxHeight: "260px",
-            overflowY: "auto",
+            display: "flex",
+            flexDirection: "column",
+            gap: "6px",
             width: "100%",
             fontSize: "12px",
             padding: "4px 0",
           }}
         >
-          <Focusable
-            flow-children="column"
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: "6px",
-              width: "100%",
-            }}
-          >
-            {loadingMessages ? (
-              <div style={{ fontSize: "11px", opacity: 0.6, textAlign: "center", padding: "12px 0" }}>
-                Loading messages...
-              </div>
-            ) : loadError ? (
-              <div style={{ fontSize: "11px", color: "#ff6b6b", textAlign: "center", padding: "12px 0", wordBreak: "break-word" }}>
-                Failed to load messages: {loadError}
-              </div>
-            ) : messages.length === 0 ? (
-              <div style={{ fontSize: "11px", opacity: 0.6, textAlign: "center", padding: "12px 0" }}>
-                No messages yet.
-              </div>
-            ) : (
-              messages.map((m) => {
-                const isMe =
-                  !!me?.onlineId &&
-                  (m.senderOnlineId || "").toLowerCase() === me.onlineId.toLowerCase();
-                const senderAvatar = avatarByOnlineId.get((m.senderOnlineId || "").toLowerCase());
-                return (
-                  <FocusItem
-                    key={m.messageUid}
-                    onFocus={(e) => scrollMessageIntoList(e.currentTarget)}
-                    style={{
-                      display: "flex",
-                      alignItems: "flex-start",
-                      gap: "6px",
-                      background: isMe ? "rgba(0,112,209,0.2)" : "rgba(255,255,255,0.06)",
-                      borderRadius: "8px",
-                      padding: "6px 8px",
-                      wordBreak: "break-word",
-                    }}
-                    focusedStyle={{ background: "rgba(0,112,209,0.38)" }}
-                  >
-                    <AvatarBadge name={m.senderOnlineId || "?"} url={senderAvatar} size={22} />
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontSize: "10px", opacity: 0.72, marginBottom: "2px" }}>
-                        {m.senderOnlineId}
-                      </div>
-                      <div>{m.body}</div>
+          {loadingMessages ? (
+            <div style={{ fontSize: "11px", opacity: 0.6, textAlign: "center", padding: "12px 0" }}>
+              Loading messages...
+            </div>
+          ) : loadError ? (
+            <div style={{ fontSize: "11px", color: "#ff6b6b", textAlign: "center", padding: "12px 0", wordBreak: "break-word" }}>
+              Failed to load messages: {loadError}
+            </div>
+          ) : visibleMessages.length === 0 ? (
+            <div style={{ fontSize: "11px", opacity: 0.6, textAlign: "center", padding: "12px 0" }}>
+              No messages yet.
+            </div>
+          ) : (
+            visibleMessages.map((m) => {
+              const isMe =
+                !!me?.onlineId &&
+                (m.senderOnlineId || "").toLowerCase() === me.onlineId.toLowerCase();
+              const senderAvatar = avatarByOnlineId.get((m.senderOnlineId || "").toLowerCase());
+              return (
+                <div
+                  key={m.messageUid}
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: "6px",
+                    background: isMe ? "rgba(0,112,209,0.2)" : "rgba(255,255,255,0.06)",
+                    borderRadius: "8px",
+                    padding: "6px 8px",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  <AvatarBadge name={m.senderOnlineId || "?"} url={senderAvatar} size={22} />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: "10px", opacity: 0.72, marginBottom: "2px" }}>
+                      {m.senderOnlineId}
                     </div>
-                  </FocusItem>
-                );
-              })
-            )}
-            <div ref={bottomRef} />
-          </Focusable>
+                    <div>{m.body}</div>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       </PanelSectionRow>
 
@@ -548,12 +522,18 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
         <PanelSectionRow>
           <Focusable
             flow-children="horizontal"
-            style={{ display: "flex", justifyContent: "center", width: "100%", padding: "2px 0" }}
+            style={{
+              display: "flex",
+              justifyContent: "center",
+              gap: "8px",
+              width: "100%",
+              padding: "2px 0",
+            }}
           >
             <FocusItem
-              onActivate={() => scrollToLatest(true)}
+              onActivate={handleGoNewer}
               style={{
-                background: "rgba(0,112,209,0.4)",
+                background: "rgba(255,255,255,0.12)",
                 color: "#fff",
                 borderRadius: "10px",
                 padding: "3px 12px",
@@ -563,7 +543,22 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
               }}
               focusedStyle={{ background: "#0070d1" }}
             >
-              ↓ Jump to Latest
+              ↓ Newer
+            </FocusItem>
+            <FocusItem
+              onActivate={() => setPageIndex(0)}
+              style={{
+                background: "rgba(0,112,209,0.45)",
+                color: "#fff",
+                borderRadius: "10px",
+                padding: "3px 12px",
+                fontSize: "10px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+              focusedStyle={{ background: "#0070d1" }}
+            >
+              ⤓ Latest
             </FocusItem>
           </Focusable>
         </PanelSectionRow>
