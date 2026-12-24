@@ -113,6 +113,7 @@ export interface AppState {
   openParties: PartySummary[];
   pendingInvites: PartyInvite[];
   threads: ChatThread[];
+  threadsError?: string;
   voice: VoiceState;
 }
 

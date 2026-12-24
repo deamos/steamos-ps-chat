@@ -219,6 +219,7 @@ const Content: React.FC = () => {
           me={state.me}
           friends={state.friends}
           threads={state.threads}
+          threadsError={state.threadsError}
           selectedGroupId={selectedGroupId}
           onSelectGroup={setSelectedGroupId}
           onVoiceStarted={() => setTab("parties")}

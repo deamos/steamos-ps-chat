@@ -8,11 +8,12 @@ interface ChatsPaneProps {
   me?: SelfProfile;
   friends: Friend[];
   threads: ChatThread[];
+  threadsError?: string;
   selectedGroupId: string;
   onSelectGroup: (groupId: string) => void;
   onVoiceStarted: () => void;
   jumpLatestSignal: number;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
 }
 
 const AvatarBadge: React.FC<{ name: string; url?: string; size?: number }> = ({
@@ -61,6 +62,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   me,
   friends,
   threads,
+  threadsError,
   selectedGroupId,
   onSelectGroup,
   onVoiceStarted,
@@ -69,7 +71,10 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
 }) => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [nextCursor, setNextCursor] = useState<string>("");
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [startingVoice, setStartingVoice] = useState(false);
@@ -77,6 +82,16 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.resolve(onRefresh());
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const avatarByOnlineId = useMemo(() => {
     const map = new Map<string, string>();
@@ -98,19 +113,35 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
     let active = true;
     setMessages([]);
     setNextCursor("");
+    setLoadError("");
     setSendError("");
     setVoiceError("");
-    void api.getMessages(selectedGroupId, "").then((page) => {
-      if (active && Array.isArray(page?.messages)) {
-        setMessages([...page.messages].reverse());
-        setNextCursor(page.nextCursor ?? "");
-        setTimeout(() => {
-          if (listRef.current) {
-            listRef.current.scrollTop = listRef.current.scrollHeight;
-          }
-        }, 30);
-      }
-    });
+    setLoadingMessages(true);
+    void api
+      .getMessages(selectedGroupId, "")
+      .then((page) => {
+        if (!active) return;
+        const maybeErr = (page as { error?: string } | undefined)?.error;
+        if (maybeErr) {
+          setLoadError(maybeErr);
+          return;
+        }
+        if (Array.isArray(page?.messages)) {
+          setMessages([...page.messages].reverse());
+          setNextCursor(page.nextCursor ?? "");
+          setTimeout(() => {
+            if (listRef.current) {
+              listRef.current.scrollTop = listRef.current.scrollHeight;
+            }
+          }, 30);
+        }
+      })
+      .catch((err) => {
+        if (active) setLoadError(String(err));
+      })
+      .finally(() => {
+        if (active) setLoadingMessages(false);
+      });
     return () => {
       active = false;
     };
@@ -197,7 +228,45 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
 
   if (!selectedGroupId) {
     return (
-      <PanelSection title={`Chats (${threads.length})`}>
+      <PanelSection>
+        <PanelSectionRow>
+          <Focusable
+            flow-children="horizontal"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              width: "100%",
+              paddingBottom: "2px",
+            }}
+          >
+            <span style={{ fontSize: "12px", fontWeight: 700, textTransform: "uppercase", opacity: 0.78 }}>
+              Chats ({threads.length})
+            </span>
+            <FocusItem
+              onActivate={() => void handleRefresh()}
+              style={{
+                background: refreshing ? "rgba(0,112,209,0.5)" : "rgba(255,255,255,0.12)",
+                color: "#fff",
+                borderRadius: "6px",
+                padding: "3px 9px",
+                fontSize: "10px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+              focusedStyle={{ background: "#0070d1" }}
+            >
+              {refreshing ? "Refreshing..." : "↻ Refresh"}
+            </FocusItem>
+          </Focusable>
+        </PanelSectionRow>
+        {threadsError && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "11px", color: "#ff6b6b", wordBreak: "break-word" }}>
+              Failed to load chats: {threadsError}
+            </div>
+          </PanelSectionRow>
+        )}
         {threads.length === 0 ? (
           <PanelSectionRow>
             <div style={{ fontSize: "12px", opacity: 0.65 }}>No chat groups found.</div>
@@ -390,7 +459,15 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
               width: "100%",
             }}
           >
-            {messages.length === 0 ? (
+            {loadingMessages ? (
+              <div style={{ fontSize: "11px", opacity: 0.6, textAlign: "center", padding: "12px 0" }}>
+                Loading messages...
+              </div>
+            ) : loadError ? (
+              <div style={{ fontSize: "11px", color: "#ff6b6b", textAlign: "center", padding: "12px 0", wordBreak: "break-word" }}>
+                Failed to load messages: {loadError}
+              </div>
+            ) : messages.length === 0 ? (
               <div style={{ fontSize: "11px", opacity: 0.6, textAlign: "center", padding: "12px 0" }}>
                 No messages yet.
               </div>
