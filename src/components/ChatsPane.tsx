@@ -76,7 +76,6 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [startingVoice, setStartingVoice] = useState(false);
@@ -84,16 +83,6 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
-
-  const handleRefresh = async () => {
-    if (refreshing) return;
-    setRefreshing(true);
-    try {
-      await Promise.resolve(onRefresh());
-    } finally {
-      setRefreshing(false);
-    }
-  };
 
   const avatarByOnlineId = useMemo(() => {
     const map = new Map<string, string>();
@@ -235,38 +224,7 @@ export const ChatsPane: React.FC<ChatsPaneProps> = ({
 
   if (!selectedGroupId) {
     return (
-      <PanelSection>
-        <PanelSectionRow>
-          <Focusable
-            flow-children="horizontal"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              width: "100%",
-              paddingBottom: "2px",
-            }}
-          >
-            <span style={{ fontSize: "12px", fontWeight: 700, textTransform: "uppercase", opacity: 0.78 }}>
-              Chats ({threads.length})
-            </span>
-            <FocusItem
-              onActivate={() => void handleRefresh()}
-              style={{
-                background: refreshing ? "rgba(0,112,209,0.5)" : "rgba(255,255,255,0.12)",
-                color: "#fff",
-                borderRadius: "6px",
-                padding: "3px 9px",
-                fontSize: "10px",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-              focusedStyle={{ background: "#0070d1" }}
-            >
-              {refreshing ? "Refreshing..." : "↻ Refresh"}
-            </FocusItem>
-          </Focusable>
-        </PanelSectionRow>
+      <PanelSection title={`Chats (${threads.length})`}>
         {threadsError && (
           <PanelSectionRow>
             <div style={{ fontSize: "11px", color: "#ff6b6b", wordBreak: "break-word" }}>
