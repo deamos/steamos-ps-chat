@@ -169,14 +169,16 @@ func (a *AuthManager) AccessToken(ctx context.Context) (string, error) {
 			if deviceID == "" {
 				deviceID = CreateMobileDeviceID()
 			}
-			if code, codeErr := a.fetchAuthCode(ctx, a.cached.NPSSO, deviceID); codeErr == nil {
+			fbCtx, fbCancel := context.WithTimeout(ctx, 4*time.Second)
+			defer fbCancel()
+			if code, codeErr := a.fetchAuthCode(fbCtx, a.cached.NPSSO, deviceID); codeErr == nil {
 				authForm := url.Values{
 					"code":         {code},
 					"redirect_uri": {psnOAuthRedirectURI},
 					"grant_type":   {"authorization_code"},
 					"token_format": {"jwt"},
 				}
-				if fallbackTok, tokErr := a.requestToken(ctx, authForm); tokErr == nil {
+				if fallbackTok, tokErr := a.requestToken(fbCtx, authForm); tokErr == nil {
 					updated := vault.Credentials{
 						AccessToken:  fallbackTok.AccessToken,
 						RefreshToken: fallbackTok.RefreshToken,

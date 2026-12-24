@@ -58,6 +58,8 @@ type Server struct {
 	qrServer              *authweb.Server
 	lastSentByGroup       map[string]time.Time
 	cachedThreads         []psn.ChatThread
+	cachedThreadsAt       time.Time
+	threadsBackoffUntil   time.Time
 
 	wsMu      sync.Mutex
 	wsClients map[*websocket.Conn]struct{}
@@ -122,7 +124,7 @@ func (s *Server) StartEvents(ctx context.Context) {
 }
 
 func (s *Server) watchChatMessages(ctx context.Context) {
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	var prevMod map[string]string
 	var myOnlineID string
@@ -134,9 +136,14 @@ func (s *Server) watchChatMessages(ctx context.Context) {
 		case <-ticker.C:
 			s.mu.RLock()
 			disc := s.disconnected
+			backoff := s.threadsBackoffUntil
+			lastFetch := s.cachedThreadsAt
 			s.mu.RUnlock()
 			if disc || s.deps.Chat == nil || s.deps.Auth == nil || !s.deps.Auth.IsAuthenticated() {
 				prevMod = nil
+				continue
+			}
+			if time.Now().Before(backoff) || (!lastFetch.IsZero() && time.Since(lastFetch) < 25*time.Second) {
 				continue
 			}
 			pollCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -148,11 +155,18 @@ func (s *Server) watchChatMessages(ctx context.Context) {
 			threads, err := s.deps.Chat.ListThreads(pollCtx)
 			if err != nil {
 				log.Printf("[ipc] watchChatMessages ListThreads failed: %v", err)
+				if strings.Contains(err.Error(), "429") {
+					s.mu.Lock()
+					s.threadsBackoffUntil = time.Now().Add(45 * time.Second)
+					s.mu.Unlock()
+				}
 				cancel()
 				continue
 			}
 			s.mu.Lock()
 			s.cachedThreads = threads
+			s.cachedThreadsAt = time.Now()
+			s.threadsBackoffUntil = time.Time{}
 			s.mu.Unlock()
 			if prevMod == nil {
 				prevMod = make(map[string]string, len(threads))
@@ -481,26 +495,48 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		if s.deps.Chat != nil {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				t, err := s.deps.Chat.ListThreads(ctx)
-				if err != nil {
-					log.Printf("[ipc] ListThreads failed: %v", err)
-					fetchMu.Lock()
-					threadsError = err.Error()
-					fetchMu.Unlock()
-					return
+			s.mu.RLock()
+			cached := s.cachedThreads
+			cachedAt := s.cachedThreadsAt
+			backoff := s.threadsBackoffUntil
+			s.mu.RUnlock()
+
+			fresh := cached != nil && time.Since(cachedAt) < 25*time.Second
+			inBackoff := time.Now().Before(backoff)
+			if fresh || inBackoff {
+				threads = cached
+				if inBackoff && len(cached) == 0 {
+					threadsError = "Rate limited by PSN (429). Retrying shortly."
 				}
-				if t != nil {
-					s.mu.Lock()
-					s.cachedThreads = t
-					s.mu.Unlock()
-					fetchMu.Lock()
-					threads = t
-					fetchMu.Unlock()
-				}
-			}()
+			} else {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					t, err := s.deps.Chat.ListThreads(ctx)
+					if err != nil {
+						log.Printf("[ipc] ListThreads failed: %v", err)
+						if strings.Contains(err.Error(), "429") {
+							s.mu.Lock()
+							s.threadsBackoffUntil = time.Now().Add(45 * time.Second)
+							s.mu.Unlock()
+						}
+						fetchMu.Lock()
+						threadsError = err.Error()
+						fetchMu.Unlock()
+						return
+					}
+					if t != nil {
+						s.mu.Lock()
+						s.cachedThreads = t
+						s.cachedThreadsAt = time.Now()
+						s.threadsBackoffUntil = time.Time{}
+						s.mu.Unlock()
+						fetchMu.Lock()
+						threads = t
+						fetchMu.Unlock()
+					}
+				}()
+			}
 		}
 		wg.Wait()
 
@@ -613,6 +649,8 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	s.activeParty = nil
 	s.disconnected = false
 	s.cachedThreads = nil
+	s.cachedThreadsAt = time.Time{}
+	s.threadsBackoffUntil = time.Time{}
 	s.mu.Unlock()
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Leave(r.Context())
@@ -633,6 +671,8 @@ func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.disconnected = true
 	s.cachedThreads = nil
+	s.cachedThreadsAt = time.Time{}
+	s.threadsBackoffUntil = time.Time{}
 	partyID := ""
 	if s.activeParty != nil {
 		partyID = s.activeParty.ID
