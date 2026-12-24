@@ -107,7 +107,7 @@ func (c *ChatClient) ListThreads(ctx context.Context) ([]ChatThread, error) {
 			} `json:"partySessions"`
 		} `json:"groups"`
 	}
-	path := epLoungeGroups + "?includeFields=groupName,groupIcon,members,mainThread,joinedTimestamp,modifiedTimestamp,isFavorite,existsNewArrival,partySessions&limit=50"
+	path := epLoungeGroups + "?includeFields=groupName,members,mainThread,modifiedTimestamp,partySessions&limit=20"
 	if err := c.authedJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
 		return nil, err
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ type AppState struct {
 	OpenParties           []psn.PartySummary `json:"openParties"`
 	PendingInvites        []psn.PartyInvite  `json:"pendingInvites"`
 	Threads               []psn.ChatThread   `json:"threads"`
+	ThreadsError          string             `json:"threadsError,omitempty"`
 	Voice                 voice.VoiceState   `json:"voice"`
 }
 
@@ -55,6 +57,7 @@ type Server struct {
 	activeParty           *psn.PartySummary
 	qrServer              *authweb.Server
 	lastSentByGroup       map[string]time.Time
+	cachedThreads         []psn.ChatThread
 
 	wsMu      sync.Mutex
 	wsClients map[*websocket.Conn]struct{}
@@ -119,7 +122,7 @@ func (s *Server) StartEvents(ctx context.Context) {
 }
 
 func (s *Server) watchChatMessages(ctx context.Context) {
-	ticker := time.NewTicker(6 * time.Second)
+	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	var prevMod map[string]string
 	var myOnlineID string
@@ -136,7 +139,7 @@ func (s *Server) watchChatMessages(ctx context.Context) {
 				prevMod = nil
 				continue
 			}
-			pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			pollCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			if myOnlineID == "" && s.deps.Social != nil {
 				if me, err := s.deps.Social.GetMyProfile(pollCtx); err == nil && me.OnlineID != "" {
 					myOnlineID = me.OnlineID
@@ -144,9 +147,13 @@ func (s *Server) watchChatMessages(ctx context.Context) {
 			}
 			threads, err := s.deps.Chat.ListThreads(pollCtx)
 			if err != nil {
+				log.Printf("[ipc] watchChatMessages ListThreads failed: %v", err)
 				cancel()
 				continue
 			}
+			s.mu.Lock()
+			s.cachedThreads = threads
+			s.mu.Unlock()
 			if prevMod == nil {
 				prevMod = make(map[string]string, len(threads))
 				for _, t := range threads {
@@ -427,16 +434,17 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		st.Voice.Participants = []voice.ParticipantState{}
 	}
 	if st.Authenticated && !st.Disconnected && s.deps.Social != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 9*time.Second)
 		defer cancel()
 		var (
-			wg        sync.WaitGroup
-			fetchMu   sync.Mutex
-			myProfile *psn.SelfProfile
-			friends   []psn.Friend
-			parties   []psn.PartySummary
-			invites   []psn.PartyInvite
-			threads   []psn.ChatThread
+			wg           sync.WaitGroup
+			fetchMu      sync.Mutex
+			myProfile    *psn.SelfProfile
+			friends      []psn.Friend
+			parties      []psn.PartySummary
+			invites      []psn.PartyInvite
+			threads      []psn.ChatThread
+			threadsError string
 		)
 
 		wg.Add(4)
@@ -476,7 +484,18 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if t, err := s.deps.Chat.ListThreads(ctx); err == nil && t != nil {
+				t, err := s.deps.Chat.ListThreads(ctx)
+				if err != nil {
+					log.Printf("[ipc] ListThreads failed: %v", err)
+					fetchMu.Lock()
+					threadsError = err.Error()
+					fetchMu.Unlock()
+					return
+				}
+				if t != nil {
+					s.mu.Lock()
+					s.cachedThreads = t
+					s.mu.Unlock()
 					fetchMu.Lock()
 					threads = t
 					fetchMu.Unlock()
@@ -509,6 +528,15 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		}
 		if threads != nil {
 			st.Threads = threads
+		} else {
+			s.mu.RLock()
+			cached := s.cachedThreads
+			s.mu.RUnlock()
+			if len(cached) > 0 {
+				st.Threads = cached
+			} else if threadsError != "" {
+				st.ThreadsError = threadsError
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -584,6 +612,7 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.activeParty = nil
 	s.disconnected = false
+	s.cachedThreads = nil
 	s.mu.Unlock()
 	if s.deps.Voice != nil {
 		_ = s.deps.Voice.Leave(r.Context())
@@ -603,6 +632,7 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.disconnected = true
+	s.cachedThreads = nil
 	partyID := ""
 	if s.activeParty != nil {
 		partyID = s.activeParty.ID

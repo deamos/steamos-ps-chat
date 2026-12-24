@@ -54,6 +54,7 @@ export function normalizeAppState(raw: Partial<AppState> | null | undefined): Ap
           members: Array.isArray(t?.members) ? t.members : [],
         }))
       : [],
+    threadsError: typeof raw.threadsError === "string" && raw.threadsError ? raw.threadsError : undefined,
     voice: {
       ...base.voice,
       ...rawVoice,
