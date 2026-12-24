@@ -167,9 +167,69 @@ class TestMainSupervisor(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(os.path.exists(stale1))
                 self.assertFalse(os.path.exists(stale2))
                 self.assertTrue(os.path.exists(keep))
-                self.assertTrue(os.path.exists(os.path.join(runtime_dir, f"ps-chat-daemon-{os.getpid()}")))
+                runtime_bin = plugin._runtime_bin
+                self.assertIsNotNone(runtime_bin)
+                self.assertTrue(os.path.basename(runtime_bin).startswith(f"ps-chat-daemon-{os.getpid()}-"))
+                self.assertTrue(os.path.exists(runtime_bin))
                 await plugin._unload()
-                self.assertFalse(os.path.exists(os.path.join(runtime_dir, f"ps-chat-daemon-{os.getpid()}")))
+                self.assertFalse(os.path.exists(runtime_bin))
+
+    async def test_main_cleans_up_proc_and_runtime_bin_when_banner_fails(self):
+        import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_dir = os.path.join(tmp, "plugin")
+            runtime_dir = os.path.join(tmp, "runtime")
+            os.makedirs(os.path.join(plugin_dir, "bin"), exist_ok=True)
+            os.makedirs(runtime_dir, exist_ok=True)
+            with open(os.path.join(plugin_dir, "bin", "ps-chat-daemon"), "wb") as f:
+                f.write(b"fake-daemon")
+
+            self.decky.DECKY_PLUGIN_DIR = plugin_dir
+            self.decky.DECKY_PLUGIN_RUNTIME_DIR = runtime_dir
+
+            class FailingProc:
+                def __init__(self):
+                    self.stdout = self
+                    self.returncode = None
+                    self.terminated = False
+
+                async def readline(self):
+                    return b""
+
+                def terminate(self):
+                    self.terminated = True
+                    self.returncode = 0
+
+                async def wait(self):
+                    return 0
+
+            proc = FailingProc()
+            plugin = main.Plugin()
+            with patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)):
+                with self.assertRaises(json.JSONDecodeError):
+                    await plugin._main()
+            self.assertTrue(proc.terminated)
+            self.assertIsNone(plugin._proc)
+            self.assertIsNone(plugin._runtime_bin)
+            self.assertEqual(os.listdir(runtime_dir), [])
+
+    async def test_unload_times_out_stuck_background_task(self):
+        import main
+
+        plugin = main.Plugin()
+
+        async def stuck_task():
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                await asyncio.sleep(30)
+
+        plugin._ws_task = asyncio.create_task(stuck_task())
+        await asyncio.sleep(0)
+        await asyncio.wait_for(plugin._unload(), timeout=2.5)
+        self.assertIsNone(plugin._ws_task)
+        self.decky.logger.warning.assert_called()
 
 
 if __name__ == "__main__":

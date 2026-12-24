@@ -1,5 +1,5 @@
 import { toaster } from "@decky/api";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AppState, OnlineStatus } from "../types";
 import {
@@ -16,6 +16,9 @@ let cachedState: AppState | null = null;
 export function usePsnStore() {
   const [state, setState] = useState<AppState>(() => cachedState ?? createInitialState());
   const [loading, setLoading] = useState(() => cachedState === null);
+  const [synced, setSynced] = useState(() => cachedState !== null);
+  const syncedRef = useRef(synced);
+  syncedRef.current = synced;
 
   const updateState = useCallback((updater: AppState | ((prev: AppState) => AppState)) => {
     setState((prev) => {
@@ -30,7 +33,10 @@ export function usePsnStore() {
       const next = await api.getState();
       if (next && typeof next.authenticated === "boolean") {
         updateState(normalizeAppState(next));
+        setSynced(true);
       }
+    } catch {
+      // Transient IPC errors during daemon startup/update should not force sign-out.
     } finally {
       setLoading(false);
     }
@@ -61,6 +67,18 @@ export function usePsnStore() {
       unsub();
     };
   }, [refresh, updateState]);
+
+  useEffect(() => {
+    if (synced) return;
+    const retry = setInterval(() => {
+      if (!syncedRef.current) {
+        void refresh();
+      }
+    }, 2_000);
+    return () => {
+      clearInterval(retry);
+    };
+  }, [synced, refresh]);
 
   useEffect(() => {
     if (!state.authenticated || state.disconnected) return;

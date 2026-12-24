@@ -163,6 +163,38 @@ func (a *AuthManager) AccessToken(ctx context.Context) (string, error) {
 	}
 	tok, err := a.requestToken(ctx, form)
 	if err != nil {
+		// Fall back to re-exchanging the saved NPSSO cookie if the refresh token fails.
+		if a.cached.NPSSO != "" {
+			deviceID := a.cached.DeviceID
+			if deviceID == "" {
+				deviceID = CreateMobileDeviceID()
+			}
+			if code, codeErr := a.fetchAuthCode(ctx, a.cached.NPSSO, deviceID); codeErr == nil {
+				authForm := url.Values{
+					"code":         {code},
+					"redirect_uri": {psnOAuthRedirectURI},
+					"grant_type":   {"authorization_code"},
+					"token_format": {"jwt"},
+				}
+				if fallbackTok, tokErr := a.requestToken(ctx, authForm); tokErr == nil {
+					updated := vault.Credentials{
+						AccessToken:  fallbackTok.AccessToken,
+						RefreshToken: fallbackTok.RefreshToken,
+						NPSSO:        a.cached.NPSSO,
+						DeviceID:     deviceID,
+						ExpiresAt:    time.Now().UTC().Add(time.Duration(fallbackTok.ExpiresIn) * time.Second),
+					}
+					if updated.RefreshToken == "" {
+						updated.RefreshToken = a.cached.RefreshToken
+					}
+					if saveErr := a.vault.Save(updated); saveErr != nil {
+						return "", fmt.Errorf("psn: persist re-authenticated token: %w", saveErr)
+					}
+					a.cached = &updated
+					return updated.AccessToken, nil
+				}
+			}
+		}
 		return "", err
 	}
 
