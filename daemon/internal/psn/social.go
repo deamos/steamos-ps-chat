@@ -520,20 +520,56 @@ func (s *SocialClient) fetchPartyDetail(ctx context.Context, sessionID, fallback
 }
 
 func (s *SocialClient) ListPendingInvites(ctx context.Context) ([]PartyInvite, error) {
+	type rawInvite struct {
+		InvitationID   string `json:"invitationId"`
+		PartySessionID string `json:"partySessionId"`
+		PartyName      string `json:"partyName"`
+		FromOnlineID   string `json:"fromOnlineId"`
+		From           struct {
+			OnlineID string `json:"onlineId"`
+		} `json:"from"`
+		PartySession struct {
+			PartySessionID string `json:"partySessionId"`
+			SessionID      string `json:"sessionId"`
+			Name           string `json:"name"`
+		} `json:"partySession"`
+	}
 	var resp struct {
-		PartySessionsInvitations []PartyInvite `json:"partySessionsInvitations"`
-		Invitations              []PartyInvite `json:"invitations"`
+		PartySessionsInvitations []rawInvite `json:"partySessionsInvitations"`
+		Invitations              []rawInvite `json:"invitations"`
 	}
 	if _, err := s.authedJSON(ctx, http.MethodGet, epPartyInvites, nil, &resp); err != nil {
 		return nil, err
 	}
-	if len(resp.PartySessionsInvitations) > 0 {
-		return resp.PartySessionsInvitations, nil
+	raw := resp.PartySessionsInvitations
+	if len(raw) == 0 {
+		raw = resp.Invitations
 	}
-	if resp.Invitations == nil {
-		return []PartyInvite{}, nil
+	out := make([]PartyInvite, 0, len(raw))
+	for _, r := range raw {
+		partyID := r.PartySessionID
+		if partyID == "" {
+			partyID = r.PartySession.PartySessionID
+		}
+		if partyID == "" {
+			partyID = r.PartySession.SessionID
+		}
+		partyName := r.PartyName
+		if partyName == "" {
+			partyName = r.PartySession.Name
+		}
+		from := strings.TrimSpace(r.FromOnlineID)
+		if from == "" {
+			from = strings.TrimSpace(r.From.OnlineID)
+		}
+		out = append(out, PartyInvite{
+			InviteID:     r.InvitationID,
+			PartyID:      partyID,
+			PartyName:    partyName,
+			FromOnlineID: from,
+		})
 	}
-	return resp.Invitations, nil
+	return out, nil
 }
 
 func defaultMemberCustomData4() string {

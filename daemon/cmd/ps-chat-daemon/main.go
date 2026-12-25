@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -43,6 +44,7 @@ func main() {
 	sc := psn.NewSocialClient(am, httpClient, psn.DefaultAPIBaseURL)
 	cc := psn.NewChatClient(am, httpClient, psn.DefaultAPIBaseURL)
 	var srv *ipc.Server
+	seenInvites := make(map[string]struct{})
 	es := psn.NewEventStream(psn.EventStreamConfig{
 		PollInterval: 15 * time.Second,
 		PollFunc: func(ctx context.Context) ([]psn.PushEvent, error) {
@@ -50,14 +52,48 @@ func main() {
 				return nil, nil
 			}
 			var events []psn.PushEvent
+			activePartyID := ""
+			myOnlineID := ""
+			if srv != nil {
+				activePartyID = srv.ActivePartyID()
+				myOnlineID = srv.MyOnlineID()
+			}
 			if invites, err := sc.ListPendingInvites(ctx); err == nil {
+				current := make(map[string]struct{}, len(invites))
 				for _, inv := range invites {
+					key := inv.InviteID
+					if key == "" {
+						key = inv.PartyID
+					}
+					if key != "" {
+						current[key] = struct{}{}
+						if _, alreadySeen := seenInvites[key]; alreadySeen {
+							continue
+						}
+						seenInvites[key] = struct{}{}
+					}
+					if activePartyID != "" && inv.PartyID == activePartyID {
+						continue
+					}
+					if myOnlineID != "" && inv.FromOnlineID != "" && strings.EqualFold(inv.FromOnlineID, myOnlineID) {
+						continue
+					}
+					summary := "New party invitation"
+					if inv.FromOnlineID != "" {
+						summary = "Invite from " + inv.FromOnlineID
+					}
 					events = append(events, psn.PushEvent{
 						Type:    "party_invite",
 						PartyID: inv.PartyID,
-						Summary: "Invite from " + inv.FromOnlineID,
+						Summary: summary,
 						Payload: inv,
 					})
+				}
+				// Prune invites that are no longer pending so re-invites notify again.
+				for k := range seenInvites {
+					if _, stillPending := current[k]; !stillPending {
+						delete(seenInvites, k)
+					}
 				}
 			}
 			return events, nil

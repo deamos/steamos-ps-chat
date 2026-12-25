@@ -64,6 +64,7 @@ type Server struct {
 	cachedThreadsAt       time.Time
 	threadsBackoffUntil   time.Time
 	threadsBackoffStep    int
+	myOnlineID            string
 	avatarCache           map[string]string
 	avatarCheckedAt       map[string]time.Time
 
@@ -122,6 +123,21 @@ func (s *Server) IsDisconnected() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.disconnected
+}
+
+func (s *Server) ActivePartyID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.activeParty == nil {
+		return ""
+	}
+	return s.activeParty.ID
+}
+
+func (s *Server) MyOnlineID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.myOnlineID
 }
 
 func (s *Server) StartEvents(ctx context.Context) {
@@ -709,6 +725,11 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		if myProfile != nil {
 			st.Me = myProfile
 			st.OnlineStatus = myProfile.OnlineStatus
+			if myProfile.OnlineID != "" {
+				s.mu.Lock()
+				s.myOnlineID = myProfile.OnlineID
+				s.mu.Unlock()
+			}
 		}
 		if friends != nil {
 			st.Friends = friends
@@ -772,7 +793,27 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			st.OpenParties = filtered
 		}
 		if invites != nil {
-			st.PendingInvites = invites
+			myID := ""
+			if st.Me != nil && st.Me.OnlineID != "" {
+				myID = st.Me.OnlineID
+			} else {
+				myID = s.MyOnlineID()
+			}
+			activeID := ""
+			if st.ActiveParty != nil {
+				activeID = st.ActiveParty.ID
+			}
+			filtered := make([]psn.PartyInvite, 0, len(invites))
+			for _, inv := range invites {
+				if activeID != "" && inv.PartyID != "" && inv.PartyID == activeID {
+					continue
+				}
+				if myID != "" && inv.FromOnlineID != "" && strings.EqualFold(inv.FromOnlineID, myID) {
+					continue
+				}
+				filtered = append(filtered, inv)
+			}
+			st.PendingInvites = filtered
 		}
 		if threads != nil {
 			st.Threads = threads
@@ -864,6 +905,7 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	s.cachedThreadsAt = time.Time{}
 	s.threadsBackoffUntil = time.Time{}
 	s.threadsBackoffStep = 0
+	s.myOnlineID = ""
 	s.avatarCache = make(map[string]string)
 	s.avatarCheckedAt = make(map[string]time.Time)
 	s.mu.Unlock()
@@ -1182,8 +1224,24 @@ func (s *Server) handleStartGroupVoice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var matched *psn.ChatThread
-	if s.deps.Chat != nil {
-		if threads, err := s.deps.Chat.ListThreads(r.Context()); err == nil {
+	s.mu.RLock()
+	for i := range s.cachedThreads {
+		if s.cachedThreads[i].GroupID == id {
+			t := s.cachedThreads[i]
+			matched = &t
+			break
+		}
+	}
+	inBackoff := time.Now().Before(s.threadsBackoffUntil)
+	s.mu.RUnlock()
+	if matched == nil && s.deps.Chat != nil && !inBackoff {
+		lookupCtx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		threads, err := s.deps.Chat.ListThreads(lookupCtx)
+		cancel()
+		if err != nil {
+			s.recordThreadsError("handleStartGroupVoice ListThreads", err)
+		} else {
+			s.storeThreads(threads)
 			for i := range threads {
 				if threads[i].GroupID == id {
 					t := threads[i]
