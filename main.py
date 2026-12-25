@@ -205,6 +205,8 @@ class Plugin:
                 return parsed
             except Exception:
                 return {"error": raw or str(err), "status": err.code}
+        except (urllib.error.URLError, TimeoutError, OSError) as err:
+            return {"error": str(err)}
 
     async def _call(
         self, method: str, path: str, body: Optional[Dict[str, Any]] = None

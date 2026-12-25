@@ -65,6 +65,11 @@ func TestRepairSonyOfferSDPFixesSwappedConnectionAndSCTP(t *testing.T) {
 	if !strings.Contains(repairedReneg, "a=rtpmap:111 opus/16000/2") || !strings.Contains(repairedReneg, "a=rtpmap:111 opus/48000/2") {
 		t.Fatalf("expected opus/16000/1 -> /2 and opus/48000/1 -> /2:\n%s", repairedReneg)
 	}
+	candOffer := "a=candidate:3 1 udp 2130706431 100-59-227-172-rtcb.np.communication.playstation.net 50049 typ host generation 0 network-cost 0\r\n"
+	repairedCand := voice.RepairSonyOfferSDP(candOffer)
+	if !strings.Contains(repairedCand, "a=candidate:3 1 udp 2130706431 100.59.227.172 50049 typ host generation 0 network-cost 0") {
+		t.Fatalf("expected Sony rtcb hostname candidate rewritten to IPv4:\n%s", repairedCand)
+	}
 }
 
 func TestMungeSonyAnswerSDPMovesFingerprintAndAddsTrickle(t *testing.T) {

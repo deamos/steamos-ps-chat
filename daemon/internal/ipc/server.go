@@ -124,6 +124,15 @@ func (s *Server) IsDisconnected() bool {
 	return s.disconnected
 }
 
+func (s *Server) ActivePartyID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.activeParty == nil {
+		return ""
+	}
+	return s.activeParty.ID
+}
+
 func (s *Server) StartEvents(ctx context.Context) {
 	if s.deps.Events != nil {
 		if ch, err := s.deps.Events.Subscribe(ctx); err == nil {
@@ -772,7 +781,18 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			st.OpenParties = filtered
 		}
 		if invites != nil {
-			st.PendingInvites = invites
+			if st.ActiveParty != nil && st.ActiveParty.ID != "" {
+				filtered := make([]psn.PartyInvite, 0, len(invites))
+				for _, inv := range invites {
+					if inv.PartyID != "" && inv.PartyID == st.ActiveParty.ID {
+						continue
+					}
+					filtered = append(filtered, inv)
+				}
+				st.PendingInvites = filtered
+			} else {
+				st.PendingInvites = invites
+			}
 		}
 		if threads != nil {
 			st.Threads = threads
@@ -1182,8 +1202,24 @@ func (s *Server) handleStartGroupVoice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var matched *psn.ChatThread
-	if s.deps.Chat != nil {
-		if threads, err := s.deps.Chat.ListThreads(r.Context()); err == nil {
+	s.mu.RLock()
+	for i := range s.cachedThreads {
+		if s.cachedThreads[i].GroupID == id {
+			t := s.cachedThreads[i]
+			matched = &t
+			break
+		}
+	}
+	inBackoff := time.Now().Before(s.threadsBackoffUntil)
+	s.mu.RUnlock()
+	if matched == nil && s.deps.Chat != nil && !inBackoff {
+		lookupCtx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		threads, err := s.deps.Chat.ListThreads(lookupCtx)
+		cancel()
+		if err != nil {
+			s.recordThreadsError("handleStartGroupVoice ListThreads", err)
+		} else {
+			s.storeThreads(threads)
 			for i := range threads {
 				if threads[i].GroupID == id {
 					t := threads[i]
