@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -140,6 +143,11 @@ type SocialClient struct {
 	auth    *AuthManager
 	http    *HTTPClient
 	baseURL string
+
+	groupPartiesMu           sync.Mutex
+	groupPartiesCache        []struct{ SessionID, Name string }
+	groupPartiesCachedAt     time.Time
+	groupPartiesBackoffUntil time.Time
 }
 
 func NewSocialClient(auth *AuthManager, httpClient *HTTPClient, baseURL string) *SocialClient {
@@ -457,20 +465,57 @@ func (s *SocialClient) ListOpenParties(ctx context.Context) ([]PartySummary, err
 		addRaw(friendResp.PartySessions)
 	}
 
+	// epGroupOpenParties shares Sony's gamingLoungeGroups/v1 15-minute quota bucket
+	// with ListThreads, so cache it for 5m and back off on 429s.
+	groupSessions := s.getCachedGroupOpenParties(ctx)
+	for _, g := range groupSessions {
+		hydrated := s.fetchPartyDetail(ctx, g.SessionID, g.Name)
+		addRaw([]PartySummary{hydrated})
+	}
+
+	return open, nil
+}
+
+func (s *SocialClient) getCachedGroupOpenParties(ctx context.Context) []struct{ SessionID, Name string } {
+	const groupPartiesCacheTTL = 5 * time.Minute
+	now := time.Now()
+
+	s.groupPartiesMu.Lock()
+	if now.Before(s.groupPartiesBackoffUntil) || (!s.groupPartiesCachedAt.IsZero() && now.Sub(s.groupPartiesCachedAt) < groupPartiesCacheTTL) {
+		cached := append([]struct{ SessionID, Name string }(nil), s.groupPartiesCache...)
+		s.groupPartiesMu.Unlock()
+		return cached
+	}
+	s.groupPartiesMu.Unlock()
+
 	var groupResp struct {
 		OpenPartySessions []struct {
 			SessionID string `json:"sessionId"`
 			Name      string `json:"sessionName"`
 		} `json:"openPartySessions"`
 	}
-	if _, err := s.authedJSON(ctx, http.MethodGet, epGroupOpenParties, nil, &groupResp); err == nil {
-		for _, g := range groupResp.OpenPartySessions {
-			hydrated := s.fetchPartyDetail(ctx, g.SessionID, g.Name)
-			addRaw([]PartySummary{hydrated})
+	status, err := s.authedJSON(ctx, http.MethodGet, epGroupOpenParties, nil, &groupResp)
+	if err != nil {
+		s.groupPartiesMu.Lock()
+		if status == http.StatusTooManyRequests || strings.Contains(err.Error(), "429") {
+			s.groupPartiesBackoffUntil = time.Now().Add(5 * time.Minute)
+			log.Printf("[psn-social] epGroupOpenParties hit 429; backing off for 5m: %v", err)
 		}
+		cached := append([]struct{ SessionID, Name string }(nil), s.groupPartiesCache...)
+		s.groupPartiesMu.Unlock()
+		return cached
 	}
 
-	return open, nil
+	fresh := make([]struct{ SessionID, Name string }, 0, len(groupResp.OpenPartySessions))
+	for _, g := range groupResp.OpenPartySessions {
+		fresh = append(fresh, struct{ SessionID, Name string }{SessionID: g.SessionID, Name: g.Name})
+	}
+	s.groupPartiesMu.Lock()
+	s.groupPartiesCache = fresh
+	s.groupPartiesCachedAt = time.Now()
+	s.groupPartiesBackoffUntil = time.Time{}
+	s.groupPartiesMu.Unlock()
+	return fresh
 }
 
 func (s *SocialClient) fetchPartyDetail(ctx context.Context, sessionID, fallbackName string) PartySummary {
