@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -52,8 +53,10 @@ func main() {
 			}
 			var events []psn.PushEvent
 			activePartyID := ""
+			myOnlineID := ""
 			if srv != nil {
 				activePartyID = srv.ActivePartyID()
+				myOnlineID = srv.MyOnlineID()
 			}
 			if invites, err := sc.ListPendingInvites(ctx); err == nil {
 				current := make(map[string]struct{}, len(invites))
@@ -70,6 +73,9 @@ func main() {
 						seenInvites[key] = struct{}{}
 					}
 					if activePartyID != "" && inv.PartyID == activePartyID {
+						continue
+					}
+					if myOnlineID != "" && inv.FromOnlineID != "" && strings.EqualFold(inv.FromOnlineID, myOnlineID) {
 						continue
 					}
 					summary := "New party invitation"

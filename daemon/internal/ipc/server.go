@@ -64,6 +64,7 @@ type Server struct {
 	cachedThreadsAt       time.Time
 	threadsBackoffUntil   time.Time
 	threadsBackoffStep    int
+	myOnlineID            string
 	avatarCache           map[string]string
 	avatarCheckedAt       map[string]time.Time
 
@@ -131,6 +132,12 @@ func (s *Server) ActivePartyID() string {
 		return ""
 	}
 	return s.activeParty.ID
+}
+
+func (s *Server) MyOnlineID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.myOnlineID
 }
 
 func (s *Server) StartEvents(ctx context.Context) {
@@ -718,6 +725,11 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		if myProfile != nil {
 			st.Me = myProfile
 			st.OnlineStatus = myProfile.OnlineStatus
+			if myProfile.OnlineID != "" {
+				s.mu.Lock()
+				s.myOnlineID = myProfile.OnlineID
+				s.mu.Unlock()
+			}
 		}
 		if friends != nil {
 			st.Friends = friends
@@ -781,18 +793,27 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			st.OpenParties = filtered
 		}
 		if invites != nil {
-			if st.ActiveParty != nil && st.ActiveParty.ID != "" {
-				filtered := make([]psn.PartyInvite, 0, len(invites))
-				for _, inv := range invites {
-					if inv.PartyID != "" && inv.PartyID == st.ActiveParty.ID {
-						continue
-					}
-					filtered = append(filtered, inv)
-				}
-				st.PendingInvites = filtered
+			myID := ""
+			if st.Me != nil && st.Me.OnlineID != "" {
+				myID = st.Me.OnlineID
 			} else {
-				st.PendingInvites = invites
+				myID = s.MyOnlineID()
 			}
+			activeID := ""
+			if st.ActiveParty != nil {
+				activeID = st.ActiveParty.ID
+			}
+			filtered := make([]psn.PartyInvite, 0, len(invites))
+			for _, inv := range invites {
+				if activeID != "" && inv.PartyID != "" && inv.PartyID == activeID {
+					continue
+				}
+				if myID != "" && inv.FromOnlineID != "" && strings.EqualFold(inv.FromOnlineID, myID) {
+					continue
+				}
+				filtered = append(filtered, inv)
+			}
+			st.PendingInvites = filtered
 		}
 		if threads != nil {
 			st.Threads = threads
@@ -884,6 +905,7 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	s.cachedThreadsAt = time.Time{}
 	s.threadsBackoffUntil = time.Time{}
 	s.threadsBackoffStep = 0
+	s.myOnlineID = ""
 	s.avatarCache = make(map[string]string)
 	s.avatarCheckedAt = make(map[string]time.Time)
 	s.mu.Unlock()

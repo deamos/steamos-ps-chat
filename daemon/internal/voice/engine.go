@@ -230,6 +230,15 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 	e.renegCount = 0
 	e.renegErr = ""
 
+	var iceCheckStart time.Time
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil {
+			log.Printf("[voice] local ICE gathering complete")
+			return
+		}
+		log.Printf("[voice] local cand typ=%s addr=%s:%d", c.Typ.String(), c.Address, c.Port)
+	})
+
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		e.mu.Lock()
 		isCurrent := e.pc == pc
@@ -237,7 +246,26 @@ func (e *Engine) Join(ctx context.Context, partyID string) error {
 		if !isCurrent {
 			return
 		}
-		log.Printf("[voice] ice state -> %s", state.String())
+		if state == webrtc.ICEConnectionStateChecking {
+			iceCheckStart = time.Now()
+		}
+		if state == webrtc.ICEConnectionStateConnected {
+			elapsed := ""
+			if !iceCheckStart.IsZero() {
+				elapsed = fmt.Sprintf(" elapsed=%s", time.Since(iceCheckStart).Round(time.Millisecond))
+			}
+			pairInfo := ""
+			if sctp := pc.SCTP(); sctp != nil && sctp.Transport() != nil && sctp.Transport().ICETransport() != nil {
+				if pair, err := sctp.Transport().ICETransport().GetSelectedCandidatePair(); err == nil && pair != nil && pair.Local != nil && pair.Remote != nil {
+					pairInfo = fmt.Sprintf(" pair=local(%s %s:%d)->remote(%s %s:%d)",
+						pair.Local.Typ.String(), pair.Local.Address, pair.Local.Port,
+						pair.Remote.Typ.String(), pair.Remote.Address, pair.Remote.Port)
+				}
+			}
+			log.Printf("[voice] ice state -> %s%s%s", state.String(), elapsed, pairInfo)
+		} else {
+			log.Printf("[voice] ice state -> %s", state.String())
+		}
 		if state == webrtc.ICEConnectionStateFailed {
 			log.Printf("[voice] ICE failed for party %s", partyID)
 			e.handleICEFailed(partyID, "Voice connection failed (check network/NAT)")
