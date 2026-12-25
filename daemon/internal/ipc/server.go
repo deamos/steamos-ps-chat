@@ -161,10 +161,10 @@ func (s *Server) StartEvents(ctx context.Context) {
 var retryAfterRe = regexp.MustCompile(`retry after ([0-9a-z]+)`)
 
 const (
-	threadsCacheTTL        = 3 * time.Minute
+	threadsCacheTTL        = 5 * time.Minute
 	threadsBackoffBase     = 60 * time.Second
 	threadsBackoffMax      = 10 * time.Minute
-	watchChatPollInterval  = 3 * time.Minute
+	watchChatPollInterval  = 5 * time.Minute
 	avatarBackfillInterval = 15 * time.Minute
 	avatarRefreshInterval  = 24 * time.Hour
 )
